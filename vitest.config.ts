@@ -1,4 +1,4 @@
 import { defineConfig } from 'vitest/config';
 
-// issue worktrees live under .claude/worktrees inside the checkout; their tests are theirs
-export default defineConfig({ test: { include: ['tests/**/*.test.ts'] } });
+// unit tests are *.spec.ts; *.test.tsx are the engine's own, run by claude plugin test
+export default defineConfig({ test: { include: ['tests/**/*.spec.ts'] } });

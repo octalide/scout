@@ -6,6 +6,7 @@ import { busy, RepoPoller } from '../src/poller.ts';
 import { repoOfRemote } from '../src/repo.ts';
 import { describeScope } from '../src/scope.ts';
 import { TOOLS, type ToolEnv } from '../src/tools.ts';
+import { paneRows, type Row, statusText } from '../src/view.ts';
 import type { Forge, Letter, RepoName, ScoutEvent, Subscription, WorkItem } from '../src/types.ts';
 import { endedBy, expired, matches, retiredBy } from '../src/watch.ts';
 import { reconcile, reposOf, rowsOf, type Seat } from '../src/work.ts';
@@ -13,6 +14,7 @@ import { reconcile, reposOf, rowsOf, type Seat } from '../src/work.ts';
 type $ = EngineInterface;
 
 const PLUGIN = 'scout';
+const PANE = 'scout';
 const TICK_MS = 5_000;
 // a repository with work in it or something moving is polled this often, any other less
 const ACTIVE_POLL_MS = 20_000;
@@ -162,7 +164,9 @@ async function tick($: $, r: Runtime): Promise<void> {
   r.ticking = true;
   try {
     const now = Date.now();
-    r.seats = await seatsOf($, r);
+    const seats = await seatsOf($, r);
+    const moved = JSON.stringify(seats) !== JSON.stringify(r.seats);
+    r.seats = seats;
     const work = await read($, workAtom);
     const subs = await read($, subsAtom);
     const repos = reposOf(work, subs.map((s) => s.repo), r.seats);
@@ -179,7 +183,8 @@ async function tick($: $, r: Runtime): Promise<void> {
     const next = reconcile(work, r.seats, r.forges, now);
     if (JSON.stringify(next) !== JSON.stringify(work)) await update($, workAtom, () => next, { lasts: 'transcript' });
     if (events.length) await update($, feedAtom, (f) => [...f, ...events].slice(-FEED_MAX));
-    if (polled) await update($, stampAtom, (n) => n + 1);
+    if (polled || moved) await update($, stampAtom, (n) => n + 1);
+    $.ui.status(statusText(rowsOf(next, r.forges, r.seats, [])));
   } catch (e) {
     $.ui.log(`scout: tick failed: ${(e as Error).message}`, { to: 'debug' });
   } finally {
@@ -227,6 +232,20 @@ function mailbox($: $): Mailbox {
   });
 }
 
+// rows of segments as text lines, each cut to the pane's width
+function drawRows($: $, e: Parameters<$['ui']['resolve']>[0], rows: Row[]) {
+  const { Box, Text } = $.ui.resolve(e);
+  return (
+    <Box flexDirection="column">
+      {rows.map((row) => (
+        <Text wrap="truncate-end">
+          {row.length ? row.map((s) => <Text {...(s.color ? { color: s.color } : {})} dimColor={s.dim ?? false} bold={s.bold ?? false}>{s.text}</Text>) : ' '}
+        </Text>
+      ))}
+    </Box>
+  );
+}
+
 export const register: Register = (on) => {
   on('session.start', async ($, e, next) => {
     const started = await next(e);
@@ -236,6 +255,8 @@ export const register: Register = (on) => {
     rt = r;
     await r.mailbox.restore(await read($, lettersAtom));
     for (const t of TOOLS) await $.tool.register({ name: t.name, description: t.description, inputSchema: t.inputSchema });
+    await $.command.register({ name: PLUGIN, description: 'scout: open the pane of work, PRs, CI and events' });
+    void $.ui.open({ id: PANE, title: 'scout' });
     r.timers.push($.clock.every(TICK_MS, () => void tick($, r)));
     void tick($, r);
     return started;
@@ -271,6 +292,24 @@ export const register: Register = (on) => {
       }
     }).catch(() => ({ deny: 'scout failed inside its tool hook' }));
   }
+
+  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
+    const { Text } = $.ui.resolve(e);
+    await read($, stampAtom);
+    const r = rt;
+    if (!r) return <Text dimColor>scout is starting</Text>;
+    const work = await read($, workAtom);
+    const feed = await read($, feedAtom);
+    const failing = [...r.schedule].filter(([, s]) => s.failures > 0);
+    const error = failing.length ? `polling failed: ${failing.map(([repo, s]) => `${repo} (${s.error ?? 'error'})`).join('; ')}` : undefined;
+    const rows = paneRows({ rows: rowsOf(work, r.forges, r.seats, feed), feed, now: Date.now(), height: Math.max(8, e.props.scroll.bodyRows), cols: e.props.bodyColumns, ...(error ? { error } : {}) });
+    return drawRows($, e, rows);
+  });
+
+  on('command.run', { command: PLUGIN }, async ($) => {
+    const opened = await $.ui.open({ id: PANE, title: 'scout', focus: true });
+    return { text: opened.isPlaced ? 'scout pane open' : `scout pane waits: ${opened.reason}` };
+  });
 
   on('turn.start', ($, e, next) => {
     if (e.agentId === undefined) rt?.mailbox.turnStarted();

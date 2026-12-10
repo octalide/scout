@@ -1,0 +1,34 @@
+import { expect, test, type TestBody } from 'claude-code/testing';
+
+const PANE = {
+  plugin: 'scout',
+  component: 'Pane',
+  requestId: 'scout',
+  props: { title: 'scout', isFocused: false, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 20 }, view: {} },
+} as const;
+
+// the engine beneath the mod, answering what its start asks for; no process or network runs here, so its polls fail
+function engine(on: Parameters<TestBody>[1]) {
+  on('command.register', () => ({ value: { command: 'scout' } }));
+  on('tool.register', (_, e) => ({ value: { tool: `mcp__scout__${e.name}` } }));
+  on('ui.open', () => ({ value: { isPlaced: true } }));
+  on('session.start', (_, e) => ({ cwd: e.cwd }));
+}
+
+test('the pane draws its work and events on every surface', async ($, on) => {
+  engine(on);
+  on('state.get', (_, e) => {
+    if (e.key === 'work') return { value: { value: { shape: 'work-1', value: [{ repo: 'o/r', number: 7, source: 'track', note: 'design first', addedAt: 0 }] }, version: 1 } };
+    if (e.key === 'feed') return { value: { value: { shape: 'feed-1', value: [{ id: 'x', kind: 'release', repo: 'o/r', at: 0, tags: ['published'], text: 'release v1.0.0 published by alice' }] }, version: 1 } };
+    return { value: { value: undefined, version: 0 } };
+  });
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true });
+  for (const surface of ['terminal', 'desktop'] as const) {
+    const ui = await $.ui.mount({ ...PANE, surface });
+    expect((await ui.find({ type: 'Text', text: /^WORK/ }))?.text).toMatch(/1 issue/);
+    expect((await ui.find({ type: 'Text', text: /r#7/ }))?.text).toMatch(/r#7 o\/r#7/);
+    expect((await ui.find({ type: 'Text', text: /design first/ }))?.text).toMatch(/no pr · design first/);
+    expect((await ui.find({ type: 'Text', text: /release v1/ }))?.text).toMatch(/r release v1.0.0 published by alice/);
+    await ui.unmount();
+  }
+});
