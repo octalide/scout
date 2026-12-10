@@ -74,3 +74,21 @@ describe('RepoPoller', () => {
     expect(after.events.map((e) => e.tags)).toEqual([['settled', 'failure']]);
   });
 });
+
+describe('GitHub.redirected', () => {
+  it('keeps the token on api hops and drops it for the signed host', async () => {
+    const seen: [string, string | undefined][] = [];
+    const http: Http = async (url, init) => {
+      seen.push([url, init.headers['authorization']]);
+      if (url.endsWith('/repos/o/r/actions/jobs/1/logs')) return { status: 302, headers: { location: 'https://api.github.com/repositories/9/actions/jobs/1/logs' }, text: '' };
+      if (url.includes('/repositories/9/')) return { status: 302, headers: { location: 'https://blob.example/log?sig=x' }, text: '' };
+      return { status: 200, headers: {} as Record<string, string>, text: 'the log' };
+    };
+    expect(await new GitHub(http, token).redirected('repos/o/r/actions/jobs/1/logs')).toBe('the log');
+    expect(seen.map(([u, a]) => [u.split('?')[0], a !== undefined])).toEqual([
+      ['https://api.github.com/repos/o/r/actions/jobs/1/logs', true],
+      ['https://api.github.com/repositories/9/actions/jobs/1/logs', true],
+      ['https://blob.example/log', false],
+    ]);
+  });
+});

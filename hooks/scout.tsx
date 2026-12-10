@@ -5,9 +5,10 @@ import { Mailbox } from '../src/mailbox.ts';
 import { busy, RepoPoller } from '../src/poller.ts';
 import { repoOfRemote } from '../src/repo.ts';
 import { describeScope } from '../src/scope.ts';
+import { TOOLS, type ToolEnv } from '../src/tools.ts';
 import type { Forge, Letter, RepoName, ScoutEvent, Subscription, WorkItem } from '../src/types.ts';
 import { endedBy, expired, matches, retiredBy } from '../src/watch.ts';
-import { reconcile, reposOf, type Seat } from '../src/work.ts';
+import { reconcile, reposOf, rowsOf, type Seat } from '../src/work.ts';
 
 type $ = EngineInterface;
 
@@ -23,8 +24,6 @@ const STALL_MS = 60 * 60_000;
 const FEED_MAX = 200;
 // the branches a whole-repository subscription hears failed runs on, besides the default branch
 const LASTING = ['main', 'master', 'dev'];
-// work and subscriptions are kept with the conversation, so a resumed one keeps them
-const LASTS = { lasts: 'transcript' } as const;
 
 // every value scout keeps lives in session state, so a reload goes on where it was; work and subscriptions also last
 // with the transcript, so a resumed conversation keeps them
@@ -49,6 +48,10 @@ type Runtime = {
   // forges as last read or polled, mirrored from state for drawing and tools
   forges: Map<RepoName, Forge>;
   mailbox: Mailbox;
+  // a poll in flight per repository, which a tool asking for the same repository waits on rather than repeating
+  inflight: Map<RepoName, Promise<void>>;
+  // events a poll outside the tick told, for the next tick to deliver
+  pending: ScoutEvent[];
   ticking: boolean;
   timers: { cancel: () => void }[];
 };
@@ -69,7 +72,7 @@ async function token($: $): Promise<string> {
 
 function client($: $): GitHub {
   return new GitHub(async (url, init) => {
-    const res = await $.http.fetch(url, { method: init.method, headers: init.headers, ...(init.body !== undefined ? { body: init.body } : {}), timeoutMs: init.timeoutMs });
+    const res = await $.http.fetch(url, { method: init.method, headers: init.headers, ...(init.body !== undefined ? { body: init.body } : {}), ...(init.redirect ? { redirect: init.redirect } : {}), timeoutMs: init.timeoutMs });
     return { status: res.status, headers: res.headers, text: res.text };
   }, () => token($));
 }
@@ -96,6 +99,17 @@ async function forgeOf($: $, r: Runtime, repo: RepoName): Promise<Forge | undefi
     if (kept) r.forges.set(repo, kept);
   }
   return r.forges.get(repo);
+}
+
+// a repository polled now, its events queued for the tick to deliver; a poll already in flight is waited on instead
+function pollNow($: $, r: Runtime, repo: RepoName, pinned: number[]): Promise<void> {
+  const held = r.inflight.get(repo);
+  if (held) return held;
+  const run = pollRepo($, r, repo, pinned, Date.now())
+    .then((events) => void r.pending.push(...events))
+    .finally(() => r.inflight.delete(repo));
+  r.inflight.set(repo, run);
+  return run;
 }
 
 async function pollRepo($: $, r: Runtime, repo: RepoName, pinned: number[], now: number): Promise<ScoutEvent[]> {
@@ -152,18 +166,18 @@ async function tick($: $, r: Runtime): Promise<void> {
     const work = await read($, workAtom);
     const subs = await read($, subsAtom);
     const repos = reposOf(work, subs.map((s) => s.repo), r.seats);
-    const events: ScoutEvent[] = [];
-    let polled = false;
+    let polled = r.pending.length > 0;
     for (const repo of repos) {
       await forgeOf($, r, repo);
       if ((r.schedule.get(repo)?.nextAt ?? 0) > now) continue;
       polled = true;
-      events.push(...(await pollRepo($, r, repo, work.filter((w) => w.repo === repo).map((w) => w.number), now)));
+      await pollNow($, r, repo, work.filter((w) => w.repo === repo).map((w) => w.number));
     }
+    const events = r.pending.splice(0);
     const left = await deliver(r, events, subs, now);
-    if (left.length !== subs.length) await update($, subsAtom, (cur) => cur.filter((s) => left.some((k) => k.id === s.id) || !subs.some((o) => o.id === s.id)), LASTS);
+    if (left.length !== subs.length) await update($, subsAtom, (cur) => cur.filter((s) => left.some((k) => k.id === s.id) || !subs.some((o) => o.id === s.id)), { lasts: 'transcript' });
     const next = reconcile(work, r.seats, r.forges, now);
-    if (JSON.stringify(next) !== JSON.stringify(work)) await update($, workAtom, () => next, LASTS);
+    if (JSON.stringify(next) !== JSON.stringify(work)) await update($, workAtom, () => next, { lasts: 'transcript' });
     if (events.length) await update($, feedAtom, (f) => [...f, ...events].slice(-FEED_MAX));
     if (polled) await update($, stampAtom, (n) => n + 1);
   } catch (e) {
@@ -171,6 +185,30 @@ async function tick($: $, r: Runtime): Promise<void> {
   } finally {
     r.ticking = false;
   }
+}
+
+function toolEnv($: $, r: Runtime): ToolEnv {
+  return {
+    now: Date.now,
+    gh: r.gh,
+    home: () => r.seats.find((s) => s.loop.id === undefined)?.repo,
+    work: () => read($, workAtom),
+    setWork: async (change) => void (await update($, workAtom, change, { lasts: 'transcript' })),
+    subscriptions: () => read($, subsAtom),
+    setSubscriptions: async (change) => void (await update($, subsAtom, change, { lasts: 'transcript' })),
+    forge: async (repo, fresh = false) => {
+      if (fresh || !(await forgeOf($, r, repo))) {
+        const work = await read($, workAtom);
+        await pollNow($, r, repo, work.filter((w) => w.repo === repo).map((w) => w.number));
+      }
+      const f = r.forges.get(repo);
+      if (!f) throw new Error(`${repo} could not be read: ${r.schedule.get(repo)?.error ?? 'unknown error'}`);
+      return f;
+    },
+    rows: async () => rowsOf(await read($, workAtom), r.forges, r.seats, await read($, feedAtom)),
+    feed: () => read($, feedAtom),
+    id: () => `w${crypto.randomUUID().slice(0, 6)}`,
+  };
 }
 
 function mailbox($: $): Mailbox {
@@ -182,7 +220,7 @@ function mailbox($: $): Mailbox {
       const sent = await $.session.send({ to: { agentId: agent }, text });
       return sent.isDelivered ? undefined : sent.reason;
     },
-    orphan: async (agent) => void (await update($, subsAtom, (subs) => subs.filter((s) => s.agent !== agent), LASTS)),
+    orphan: async (agent) => void (await update($, subsAtom, (subs) => subs.filter((s) => s.agent !== agent), { lasts: 'transcript' })),
     status: async (agent) => (await $.agent.list()).find((a) => a.id === agent)?.status,
     after: (ms, fn) => $.clock.after(ms, () => void fn()),
     log: (line) => $.ui.log(line, { to: 'debug' }),
@@ -194,9 +232,10 @@ export const register: Register = (on) => {
     const started = await next(e);
     rt?.timers.forEach((t) => t.cancel());
     rt?.mailbox.stop();
-    const r: Runtime = { gh: client($), pollers: new Map(), schedule: new Map(), remotes: new Map(), seats: [], forges: new Map(), mailbox: mailbox($), ticking: false, timers: [] };
+    const r: Runtime = { gh: client($), pollers: new Map(), schedule: new Map(), remotes: new Map(), seats: [], forges: new Map(), mailbox: mailbox($), inflight: new Map(), pending: [], ticking: false, timers: [] };
     rt = r;
     await r.mailbox.restore(await read($, lettersAtom));
+    for (const t of TOOLS) await $.tool.register({ name: t.name, description: t.description, inputSchema: t.inputSchema });
     r.timers.push($.clock.every(TICK_MS, () => void tick($, r)));
     void tick($, r);
     return started;
@@ -219,6 +258,19 @@ export const register: Register = (on) => {
     const text = await rt.mailbox.attach(e.agentId).catch(() => undefined);
     return text === undefined ? out : { ...out, context: [...(out.context ?? []), text] };
   }).catch(($, e, next) => next(e));
+
+  for (const t of TOOLS) {
+    on('tool.call', { tool: `mcp__${PLUGIN}__${t.name}` }, async ($, e) => {
+      const r = rt;
+      if (!r) return { deny: 'scout is starting; call it again in a moment' };
+      if (!r.seats.length) r.seats = await seatsOf($, r);
+      try {
+        return { result: [{ type: 'text' as const, text: await t.run(toolEnv($, r), e as unknown as Record<string, unknown>, e.agentId) }] };
+      } catch (err) {
+        return { deny: `scout ${t.name}: ${(err as Error).message}` };
+      }
+    }).catch(() => ({ deny: 'scout failed inside its tool hook' }));
+  }
 
   on('turn.start', ($, e, next) => {
     if (e.agentId === undefined) rt?.mailbox.turnStarted();
