@@ -164,7 +164,9 @@ async function tick($: $, r: Runtime): Promise<void> {
   r.ticking = true;
   try {
     const now = Date.now();
-    r.seats = await seatsOf($, r);
+    const seats = await seatsOf($, r);
+    const moved = JSON.stringify(seats) !== JSON.stringify(r.seats);
+    r.seats = seats;
     const work = await read($, workAtom);
     const subs = await read($, subsAtom);
     const repos = reposOf(work, subs.map((s) => s.repo), r.seats);
@@ -181,7 +183,7 @@ async function tick($: $, r: Runtime): Promise<void> {
     const next = reconcile(work, r.seats, r.forges, now);
     if (JSON.stringify(next) !== JSON.stringify(work)) await update($, workAtom, () => next, { lasts: 'transcript' });
     if (events.length) await update($, feedAtom, (f) => [...f, ...events].slice(-FEED_MAX));
-    if (polled) await update($, stampAtom, (n) => n + 1);
+    if (polled || moved) await update($, stampAtom, (n) => n + 1);
     $.ui.status(statusText(rowsOf(next, r.forges, r.seats, [])));
   } catch (e) {
     $.ui.log(`scout: tick failed: ${(e as Error).message}`, { to: 'debug' });
