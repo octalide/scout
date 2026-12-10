@@ -1,3 +1,4 @@
+import { currentChecks } from './checks.ts';
 import type { Author, Check, CheckState, Issue, Job, Note, Pull, Release, Run, Step } from './types.ts';
 
 const NOTE = 'author{login __typename} createdAt url bodyText';
@@ -200,7 +201,7 @@ function pull(p: GqlPull): Pull {
     ...(p.comments.nodes?.[0] ? { lastComment: note(p.comments.nodes[0]) } : {}),
     reviews: p.reviews.totalCount ?? 0,
     ...(review ? { lastReview: { ...note(review)!, state: (review.state ?? '').toLowerCase() } } : {}),
-    checks: contexts.map(check),
+    checks: currentChecks(contexts.map(check)),
     createdAt: p.createdAt,
     updatedAt: p.updatedAt,
     ...(p.closedAt ? { closedAt: p.closedAt } : {}),

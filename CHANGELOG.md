@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.4
+
+- Only the newest run of each workflow speaks for a pr's head. A run cancelled by a rerun or a base change no longer turns a passing pr into a CI failure (#30).
+
 ## 0.2.3
 
 - The pane lists the session's subscriptions in a WATCHING section between NEXT and EVENTS, one line each: what it watches, the tags and ci it takes, its until, and the agent it delivers to (#28).
