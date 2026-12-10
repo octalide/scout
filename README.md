@@ -19,11 +19,13 @@ claude plugin install scout@scout
 
 scout is a function-hook plugin, which is early access. Turn on `CLAUDE_CODE_ENABLE_FUNCTION_HOOKS=1` in the `env` block of `settings.json`. It needs `gh` logged in (`gh auth login`), and reads the token gh holds. Nothing else runs: the mod polls GitHub itself from inside the session.
 
-## Work
+## Queue
 
-Work is read from git, not claimed. An issue joins the session's work when the main loop, or any live agent, is in a working directory on a branch that names it: `feat/12`, `fix/12`, or any branch ending in `/12` or `-12`. An agent spawned with worktree isolation on `fix/12` is therefore working on issue 12, with no step of its own. An issue stays in the work after its agent ends, while its PR goes through CI, and leaves ten minutes after it closes.
+The queue is the session's plan and its timeline. It holds issues and free-form steps (a release, a pin bump) in the order they are meant to happen, and stamps each as it starts and finishes. It belongs to the conversation: nothing is written to GitHub, and nothing outside the session sees it.
 
-`track` adds an issue that has no branch yet, or removes one that was dropped.
+How the work is split stays the agent's choice. One loop may work through several issues, an agent may take one, or the main loop may do it all. scout reads what happens instead of dictating it. An issue starts on its own when the main loop or any live agent sits in a working directory on a branch that names it (`feat/12`, `fix/12`, or any branch ending in `/12` or `-12`), and joins the queue if it is not in it. It finishes when it closes. A step finishes when its condition holds (`release v0.2.*`, `merged #14`) or when it is marked done.
+
+The pane shows the last few finished entries, everything under way and what waits. `view queue` lists the whole timeline. Finished entries are kept for the conversation, up to the newest 200.
 
 ## Events
 
@@ -35,24 +37,24 @@ watch subscribe, scope "pr 14", until "settled", sha <the head you pushed>
 
 then end the turn. A subscription made after the head already settled answers at once instead.
 
-Subscriptions, work and the last state of every repository are kept in session state. A plugin reload or a resumed conversation goes on where it was, and a verdict that landed in between is still delivered.
+Subscriptions, the queue and the last state of every repository are kept in session state. A plugin reload or a resumed conversation goes on where it was, and a verdict that landed in between is still delivered.
 
 ## Tools
 
 | tool | does |
 |---|---|
-| `track` | add issues to the session's work with an optional note, or remove them |
+| `queue` | add issues and steps in order, move, start, finish, undo, remove, clear the done |
 | `watch` | subscribe, unsubscribe, list |
-| `view` | work, issue (body and comments), pr (checks and live jobs), issues, prs, runs, events, rates |
+| `view` | queue, next, issue (body and comments), pr (checks and live jobs), issues, prs, runs, events, rates |
 | `log` | a CI job's log trimmed to its errors, a grep or a tail, or every failed job of a run |
 
 ## Pane
 
-The pane opens at session start, and `/scout` opens it again. The top section lists the work: one row per issue, marked by its PR head's CI verdict. Each row shows the branch, the PR and its draft state, CI progress, the loops on it and the issue's note. Below that are a line for each running or failing job with the step it is on, and the issue's latest event. The latest events across every polled repository fill the rest of the pane. The status line counts work, running CI and failures.
+The pane opens at session start, and `/scout` opens it again. DONE shows the last three finished entries, oldest first. NOW lists each entry under way, marked by its PR head's CI verdict, with the branch, the PR and its draft state, CI progress, the loops on it and its note. Under each come a line for every running or failing job with the step it is on, and the entry's latest event. NEXT numbers what waits, in order. The latest events across every polled repository fill the rest of the pane. The status line counts what is under way, what waits, running CI and failures.
 
 ## Polling
 
-A repository is polled when it holds work, has a subscription, or is the session's own checkout. Each poll makes three conditional requests, which cost no API quota when nothing changed, and reads the full GraphQL snapshot only when one of them moved. Repositories with work or CI in flight are polled every 20 seconds, and the rest every 2 minutes.
+A repository is polled when an open entry or its condition names it, it has a subscription, or is the session's own checkout. Each poll makes three conditional requests, which cost no API quota when nothing changed, and reads the full GraphQL snapshot only when one of them moved. Repositories with open entries or CI in flight are polled every 20 seconds, and the rest every 2 minutes.
 
 ## Development
 

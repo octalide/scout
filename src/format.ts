@@ -1,7 +1,8 @@
 import { isDone, isPassing, verdictOf } from './checks.ts';
 import { describeScope } from './scope.ts';
 import type { Check, Issue, Job, Pull, Run, ScoutEvent, Subscription } from './types.ts';
-import type { Loop, WorkRow } from './work.ts';
+import { conditionText, type EntryRow, entryName } from './queue.ts';
+import type { Loop } from './work.ts';
 
 export function ago(ms: number, now: number): string {
   const s = Math.max(0, Math.round((now - ms) / 1000));
@@ -35,19 +36,35 @@ export function loopName(l: Loop): string {
   return l.id === undefined ? 'main' : (l.name ?? l.description);
 }
 
-export function workLine(row: WorkRow, now: number): string {
-  const { item, pull } = row;
-  const state = row.issue?.state === 'closed' ? 'closed' : 'open';
+const clock = (ms: number) => new Date(ms).toISOString().slice(11, 16);
+
+// an entry in full: what it is, where it stands, and what is on it
+export function entryLine(row: EntryRow, now: number): string {
+  const { entry: e, pull } = row;
+  const head = `${e.id} ${e.issue ? `${entryName(e)} ${row.title}` : row.title}`;
+  const when = e.doneAt !== undefined ? `done ${e.doneBy ?? ''} ${clock(e.doneAt)}${e.startedAt !== undefined ? ` (started ${clock(e.startedAt)})` : ''}` : e.startedAt !== undefined ? `active since ${clock(e.startedAt)}` : 'queued';
   const parts = [
-    row.loops.length ? `on it: ${row.loops.map(loopName).join(', ')}` : 'nobody on it',
+    when.trim(),
+    e.when && e.doneAt === undefined ? conditionText(e.when) : '',
+    row.loops.length ? `on it: ${row.loops.map(loopName).join(', ')}` : '',
     row.branch ?? '',
-    pull ? `pr #${pull.number} ${pull.state === 'open' ? (pull.draft ? 'draft' : 'ready') : pull.state}` : 'no pr',
+    pull ? `pr #${pull.number} ${pull.state === 'open' ? (pull.draft ? 'draft' : 'ready') : pull.state}` : '',
     pull?.state === 'open' ? checkSummary(row.checks) : '',
-    item.source === 'track' ? `tracked${item.note ? `: ${item.note}` : ''}` : '',
+    e.note ?? '',
   ].filter(Boolean);
-  const last = row.last ? `\n  last: ${row.last.text} · ${ago(row.last.at, now)} ago` : '';
-  const jobs = row.jobs.map((j) => `\n    ${jobLine(j)}`).join('');
-  return `${item.repo}#${item.number} [${state}] ${row.title}\n  ${parts.join(' · ')}${jobs}${last}`;
+  const jobs = row.state === 'done' ? '' : row.jobs.map((j) => `\n    ${jobLine(j)}`).join('');
+  const last = row.last && row.state !== 'done' ? `\n  last: ${row.last.text} · ${ago(row.last.at, now)} ago` : '';
+  return `${head}\n  ${parts.join(' · ')}${jobs}${last}`;
+}
+
+// the queue as the session's timeline: what finished in the order it did, what is under way, then what waits
+export function queueText(rows: readonly EntryRow[], now: number): string {
+  const done = rows.filter((r) => r.state === 'done').sort((a, b) => (a.entry.doneAt ?? 0) - (b.entry.doneAt ?? 0));
+  const active = rows.filter((r) => r.state === 'active');
+  const queued = rows.filter((r) => r.state === 'queued');
+  const block = (name: string, rs: readonly EntryRow[]) => (rs.length ? [`${name}:`, ...rs.map((r) => entryLine(r, now))] : []);
+  const out = [...block('done', done), ...block('now', active), ...block('next', queued)];
+  return out.length ? out.join('\n') : 'the queue is empty: add issues or steps with queue, or sit an agent on a feat/<n> or fix/<n> branch';
 }
 
 export function issueLine(i: Issue): string {

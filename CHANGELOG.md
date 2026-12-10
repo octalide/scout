@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The work set is now the session's queue, and its timeline: issues and steps in order, each stamped as it starts and finishes. A step finishes on a release or a merge it names, or when marked done. `queue` replaces `track`, and `view` gains `queue` and `next`. The pane reads DONE (the last three), NOW and NEXT above the events. A session from 0.1.0 starts with an empty queue once (#16).
+
 ## 0.1.0
 
 The first release, replacing helm for a single session.

@@ -7,16 +7,17 @@ import { repoOfRemote } from '../src/repo.ts';
 import { describeScope } from '../src/scope.ts';
 import { TOOLS, type ToolEnv } from '../src/tools.ts';
 import { paneRows, type Row, statusText } from '../src/view.ts';
-import type { Forge, Letter, RepoName, ScoutEvent, Subscription, WorkItem } from '../src/types.ts';
+import { pinnedOf, reconcile, reposOf, rowsOf } from '../src/queue.ts';
+import type { Entry, Forge, Letter, RepoName, ScoutEvent, Subscription } from '../src/types.ts';
 import { endedBy, expired, matches, retiredBy } from '../src/watch.ts';
-import { reconcile, reposOf, rowsOf, type Seat } from '../src/work.ts';
+import type { Seat } from '../src/work.ts';
 
 type $ = EngineInterface;
 
 const PLUGIN = 'scout';
 const PANE = 'scout';
 const TICK_MS = 5_000;
-// a repository with work in it or something moving is polled this often, any other less
+// a repository with open entries or something moving is polled this often, any other less
 const ACTIVE_POLL_MS = 20_000;
 const IDLE_POLL_MS = 120_000;
 // a repository that failed waits longer each time, up to this
@@ -27,9 +28,9 @@ const FEED_MAX = 200;
 // the branches a whole-repository subscription hears failed runs on, besides the default branch
 const LASTING = ['main', 'master', 'dev'];
 
-// every value scout keeps lives in session state, so a reload goes on where it was; work and subscriptions also last
+// every value scout keeps lives in session state, so a reload goes on where it was; the queue and subscriptions also last
 // with the transcript, so a resumed conversation keeps them
-const workAtom = atom({ plugin: 'scout', key: 'work' } as const, [] as WorkItem[], { shape: 'work-1' });
+const queueAtom = atom({ plugin: 'scout', key: 'queue' } as const, [] as Entry[], { shape: 'queue-1' });
 const feedAtom = atom({ plugin: 'scout', key: 'feed' } as const, [] as ScoutEvent[], { shape: 'feed-1' });
 const subsAtom = atom({ plugin: 'scout', key: 'subscriptions' } as const, [] as Subscription[], { shape: 'subscriptions-1' });
 const lettersAtom = atom({ plugin: 'scout', key: 'letters' } as const, [] as Letter[], { shape: 'letters-1' });
@@ -160,7 +161,7 @@ function endedEvent(s: Subscription, line: string, now: number): ScoutEvent {
   return { id: `${s.id}:ended`, kind, repo: s.repo, at: now, tags: ['ended'], text: `watch ${s.id} on ${describeScope(s)} ended: ${line}` };
 }
 
-// one pass: where the loops sit, which repositories are due, what they told and to whom, and the work set that follows
+// one pass: where the loops sit, which repositories are due, what they told and to whom, and the queue that follows
 async function tick($: $, r: Runtime): Promise<void> {
   if (r.ticking) return;
   r.ticking = true;
@@ -169,21 +170,21 @@ async function tick($: $, r: Runtime): Promise<void> {
     const seats = await seatsOf($, r);
     const moved = JSON.stringify(seats) !== JSON.stringify(r.seats);
     r.seats = seats;
-    const work = await read($, workAtom);
+    const queue = await read($, queueAtom);
     const subs = await read($, subsAtom);
-    const repos = reposOf(work, subs.map((s) => s.repo), r.seats);
+    const repos = reposOf(queue, subs.map((s) => s.repo), r.seats);
     let polled = r.pending.length > 0;
     for (const repo of repos) {
       await forgeOf($, r, repo);
       if ((r.schedule.get(repo)?.nextAt ?? 0) > now) continue;
       polled = true;
-      await pollNow($, r, repo, work.filter((w) => w.repo === repo).map((w) => w.number));
+      await pollNow($, r, repo, pinnedOf(queue, repo));
     }
     const events = r.pending.splice(0);
     const left = await deliver(r, events, subs, now);
     if (left.length !== subs.length) await update($, subsAtom, (cur) => cur.filter((s) => left.some((k) => k.id === s.id) || !subs.some((o) => o.id === s.id)), { lasts: 'transcript' });
-    const next = reconcile(work, r.seats, r.forges, now);
-    if (JSON.stringify(next) !== JSON.stringify(work)) await update($, workAtom, () => next, { lasts: 'transcript' });
+    const next = reconcile(queue, r.seats, r.forges, now);
+    if (JSON.stringify(next) !== JSON.stringify(queue)) await update($, queueAtom, (cur) => (JSON.stringify(cur) === JSON.stringify(queue) ? next : reconcile(cur, r.seats, r.forges, now)), { lasts: 'transcript' });
     if (events.length) await update($, feedAtom, (f) => [...f, ...events].slice(-FEED_MAX));
     if (polled || moved) await update($, stampAtom, (n) => n + 1);
     $.ui.status(statusText(rowsOf(next, r.forges, r.seats, [])));
@@ -199,20 +200,19 @@ function toolEnv($: $, r: Runtime, now: number): ToolEnv {
     now: () => now,
     gh: r.gh,
     home: () => r.seats.find((s) => s.loop.id === undefined)?.repo,
-    work: () => read($, workAtom),
-    setWork: async (change) => void (await update($, workAtom, change, { lasts: 'transcript' })),
+    queue: () => read($, queueAtom),
+    setQueue: async (change) => void (await update($, queueAtom, change, { lasts: 'transcript' })),
     subscriptions: () => read($, subsAtom),
     setSubscriptions: async (change) => void (await update($, subsAtom, change, { lasts: 'transcript' })),
     forge: async (repo, fresh = false) => {
       if (fresh || !(await forgeOf($, r, repo))) {
-        const work = await read($, workAtom);
-        await pollNow($, r, repo, work.filter((w) => w.repo === repo).map((w) => w.number));
+        await pollNow($, r, repo, pinnedOf(await read($, queueAtom), repo));
       }
       const f = r.forges.get(repo);
       if (!f) throw new Error(`${repo} could not be read: ${r.schedule.get(repo)?.error ?? 'unknown error'}`);
       return f;
     },
-    rows: async () => rowsOf(await read($, workAtom), r.forges, r.seats, await read($, feedAtom)),
+    rows: async () => rowsOf(await read($, queueAtom), r.forges, r.seats, await read($, feedAtom)),
     feed: () => read($, feedAtom),
     id: () => `w${crypto.randomUUID().slice(0, 6)}`,
   };
@@ -257,7 +257,7 @@ export const register: Register = (on) => {
     rt = r;
     await r.mailbox.restore(await read($, lettersAtom));
     for (const t of TOOLS) await $.tool.register({ name: t.name, description: t.description, inputSchema: t.inputSchema });
-    await $.command.register({ name: PLUGIN, description: 'scout: open the pane of work, PRs, CI and events' });
+    await $.command.register({ name: PLUGIN, description: 'scout: open the pane of the queue, PRs, CI and events' });
     void $.ui.open({ id: PANE, title: 'scout' });
     r.timers.push($.clock.every(TICK_MS, () => void tick($, r)));
     void tick($, r);
@@ -300,11 +300,11 @@ export const register: Register = (on) => {
     await read($, stampAtom);
     const r = rt;
     if (!r) return <Text dimColor>scout is starting</Text>;
-    const work = await read($, workAtom);
+    const queue = await read($, queueAtom);
     const feed = await read($, feedAtom);
     const failing = [...r.schedule].filter(([, s]) => s.failures > 0);
     const error = failing.length ? `polling failed: ${failing.map(([repo, s]) => `${repo} (${s.error ?? 'error'})`).join('; ')}` : undefined;
-    const rows = paneRows({ rows: rowsOf(work, r.forges, r.seats, feed), feed, now: await $.clock.now(), height: Math.max(8, e.props.scroll.bodyRows), cols: e.props.bodyColumns, ...(error ? { error } : {}) });
+    const rows = paneRows({ rows: rowsOf(queue, r.forges, r.seats, feed), feed, now: await $.clock.now(), height: Math.max(8, e.props.scroll.bodyRows), cols: e.props.bodyColumns, ...(error ? { error } : {}) });
     return drawRows($, e, rows);
   });
 

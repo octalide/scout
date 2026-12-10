@@ -1,13 +1,14 @@
 import { isDone, isPassing, verdictOf } from './checks.ts';
 import { fromJobs, type RestJobs } from './forge.ts';
-import { checkSummary, eventLine, issueLine, jobLine, pullLine, runLine, subscriptionLine, workLine } from './format.ts';
+import { checkSummary, entryLine, eventLine, issueLine, jobLine, pullLine, queueText, runLine, subscriptionLine } from './format.ts';
 import type { GitHub } from './github.ts';
 import { trimLog } from './log.ts';
+import { type EntryRow, entryName, findEntry, nextId, parseCondition, parseIssue, type Place, place, stateOf } from './queue.ts';
 import { isRepoName, itemKey } from './repo.ts';
 import { parseScope } from './scope.ts';
-import type { CiFilter, Forge, RepoName, ScoutEvent, Subscription, Until, WorkItem } from './types.ts';
+import type { CiFilter, Entry, Forge, RepoName, ScoutEvent, Subscription, Until } from './types.ts';
 import { endedBy } from './watch.ts';
-import { pullFor, type WorkRow } from './work.ts';
+import { pullFor } from './work.ts';
 
 // what a tool reaches: the session's state and forges through the mod, plain functions here so tests can stand in
 export type ToolEnv = {
@@ -15,13 +16,13 @@ export type ToolEnv = {
   gh: GitHub;
   // the repository of the main loop's checkout, the default for a call that names none
   home: () => RepoName | undefined;
-  work: () => Promise<WorkItem[]>;
-  setWork: (change: (w: WorkItem[]) => WorkItem[]) => Promise<void>;
+  queue: () => Promise<Entry[]>;
+  setQueue: (change: (q: Entry[]) => Entry[]) => Promise<void>;
   subscriptions: () => Promise<Subscription[]>;
   setSubscriptions: (change: (s: Subscription[]) => Subscription[]) => Promise<void>;
   // the repository's forge, polled now when scout holds none yet or fresh is asked
   forge: (repo: RepoName, fresh?: boolean) => Promise<Forge>;
-  rows: () => Promise<WorkRow[]>;
+  rows: () => Promise<EntryRow[]>;
   feed: () => Promise<ScoutEvent[]>;
   id: () => string;
 };
@@ -71,37 +72,111 @@ function settledNow(s: Subscription, forge: Forge): string | undefined {
   return v === 'success' || v === 'failure' ? `pr #${p.number} @${p.sha.slice(0, 7)} already settled ${v}: ${checkSummary(p.checks)}` : undefined;
 }
 
-const track: Tool = {
-  name: 'track',
+const ACTIONS = ['add', 'move', 'remove', 'start', 'done', 'undo', 'clear'] as const;
+
+// where a call places entries: end (default), top, or before or after an entry it names
+function placeOf(text: string | undefined, queue: readonly Entry[], home: RepoName | undefined): Place {
+  const t = (text ?? 'end').trim();
+  if (t === 'end' || t === 'top') return { at: t };
+  const m = /^(before|after)\s+(.+)$/.exec(t);
+  if (!m) throw new Error('at is end, top, before <entry> or after <entry>');
+  const ref = findEntry(queue, m[2]!, home);
+  if (!ref) throw new Error(`no entry ${m[2]} to place ${m[1]}`);
+  return { at: m[1] as 'before' | 'after', ref };
+}
+
+const queue: Tool = {
+  name: 'queue',
   description:
-    'Add issues to this session\'s work, or remove them. Work shows in the scout pane with its PR, CI and the agents on it. An issue joins on its own when the session or one of its agents sits on a branch that names it (feat/12, fix/12), and leaves a while after it closes, so track is for work before a branch exists or with none, and remove for work dropped.',
+    "The session's queue of work, which is also its timeline: issues and free-form steps in the order they are meant to happen, each stamped as it starts and finishes. The scout pane shows what finished last, what is under way and what is next. add takes items, each an issue (owner/repo#12, #12 or 12 in repo) or a step of free text, such as a release or a pin bump; a step's when completes it on its own: \"release [owner/repo] <tag glob>\" or \"merged [owner/repo]#<pr>\". An issue finishes when it closes. An issue starts on its own when a loop sits on its branch (feat/12, fix/12), and joins the queue if it is not in it. move places entries (at: end, top, before <entry>, after <entry>), start and done mark them, undo puts a started or done entry back to waiting, remove drops them, clear drops every done entry. Entries are named by id (q3) or by issue. Plan a run of work by adding it in order in one call.",
   inputSchema: {
     type: 'object',
     properties: {
-      issues: { type: 'array', items: { type: 'number' }, description: 'issue numbers' },
+      action: { type: 'string', enum: ACTIONS },
+      items: { type: 'array', items: { type: 'string' }, description: 'add: issues or step texts; the rest: entry ids or issues' },
       repo: repoProp,
-      note: { type: 'string', description: 'one line shown with the work' },
-      remove: { type: 'boolean', description: 'remove these issues instead of adding them' },
+      at: { type: 'string', description: 'add and move: end (default), top, before <entry>, after <entry>' },
+      when: { type: 'string', description: 'add, steps only: release [owner/repo] <tag glob>, or merged [owner/repo]#<pr>' },
+      note: { type: 'string', description: 'add: one line shown with each entry' },
     },
-    required: ['issues'],
+    required: ['action'],
   },
   async run(env, input) {
-    const repo = repoOf(env, input.repo);
-    const numbers = ints(input.issues);
-    if (!numbers.length) throw new Error('issues must list issue numbers');
-    const note = str(input.note);
-    if (input.remove === true) {
-      await env.setWork((w) => w.filter((x) => !(x.repo === repo && numbers.includes(x.number))));
-      return `untracked ${numbers.map((n) => itemKey(repo, n)).join(' ')}`;
+    const action = str(input.action) as (typeof ACTIONS)[number] | undefined;
+    if (!action || !ACTIONS.includes(action)) throw new Error(`action is one of ${ACTIONS.join(', ')}`);
+    const home = isRepoName(input.repo) ? input.repo : env.home();
+    const items = Array.isArray(input.items) ? input.items.map((i) => String(i).trim()).filter(Boolean) : [];
+    const now = env.now();
+    let said = '';
+    if (action === 'clear') {
+      await env.setQueue((q) => {
+        const gone = q.filter((e) => stateOf(e) === 'done').length;
+        said = `cleared ${gone} done entr${gone === 1 ? 'y' : 'ies'}`;
+        return q.filter((e) => stateOf(e) !== 'done');
+      });
+      return said;
     }
-    const forge = await env.forge(repo, true);
-    const closed = numbers.filter((n) => forge.issues.find((i) => i.number === n)?.state === 'closed');
-    const open = numbers.filter((n) => !closed.includes(n));
-    await env.setWork((w) => [
-      ...w.map((x) => (x.repo === repo && open.includes(x.number) && note !== undefined ? { ...x, note } : x)),
-      ...open.filter((n) => !w.some((x) => x.repo === repo && x.number === n)).map((n): WorkItem => ({ repo, number: n, source: 'track', ...(note ? { note } : {}), addedAt: env.now() })),
-    ]);
-    return [open.length ? `tracking ${open.map((n) => itemKey(repo, n)).join(' ')}` : '', closed.length ? `not tracked, already closed: ${closed.map((n) => itemKey(repo, n)).join(' ')}` : ''].filter(Boolean).join('\n');
+    if (!items.length) throw new Error(`${action} takes items`);
+    if (action === 'add') {
+      const when = str(input.when) ? parseCondition(str(input.when)!, home) : undefined;
+      const note = str(input.note);
+      const issues = items.map((i) => (/^[\w./-]*#?\d+$/.test(i) ? parseIssue(i, home) : undefined));
+      const closed = new Set<string>();
+      for (const i of issues) {
+        if (!i) continue;
+        const f = await env.forge(i.repo).catch(() => undefined);
+        if (f?.issues.find((x) => x.number === i.number)?.state === 'closed') closed.add(itemKey(i.repo, i.number));
+      }
+      await env.setQueue((q) => {
+        const fresh: Entry[] = [];
+        const skipped: string[] = [];
+        let all = [...q];
+        items.forEach((text, k) => {
+          const issue = issues[k];
+          if (issue && closed.has(itemKey(issue.repo, issue.number))) return void skipped.push(`${itemKey(issue.repo, issue.number)} is closed`);
+          const held = issue ? all.find((e) => e.issue?.repo === issue.repo && e.issue.number === issue.number && stateOf(e) !== 'done') : undefined;
+          if (held) return void skipped.push(`${entryName(held)} is already ${held.id}`);
+          const e: Entry = { id: nextId(all), ...(issue ? { issue } : { text }), ...(when && !issue ? { when } : {}), ...(note ? { note } : {}), source: 'queue', addedAt: now };
+          fresh.push(e);
+          all = [...all, e];
+        });
+        said = [fresh.length ? `added ${fresh.map((e) => `${e.id} ${entryName(e)}`).join(', ')}` : 'added nothing', ...skipped].join('\n');
+        return fresh.length ? place(q, fresh, placeOf(str(input.at), q, home)) : q;
+      });
+      return said;
+    }
+    await env.setQueue((q) => {
+      const named = items.map((i) => {
+        const e = findEntry(q, i, home);
+        if (!e) throw new Error(`no entry ${i}`);
+        return e;
+      });
+      const ids = new Set(named.map((e) => e.id));
+      const list = named.map((e) => `${e.id} ${entryName(e)}`).join(', ');
+      switch (action) {
+        case 'move':
+          said = `moved ${list}`;
+          return place(q, named, placeOf(str(input.at), q, home));
+        case 'remove':
+          said = `removed ${list}`;
+          return q.filter((e) => !ids.has(e.id));
+        case 'start':
+          said = `started ${list}`;
+          return q.map((e) => (ids.has(e.id) && e.startedAt === undefined ? { ...e, startedAt: now } : e));
+        case 'done':
+          said = `done ${list}`;
+          return q.map((e) => (ids.has(e.id) && e.doneAt === undefined ? { ...e, startedAt: e.startedAt ?? now, doneAt: now, doneBy: 'marked' as const } : e));
+        case 'undo':
+          said = `back to waiting: ${list}`;
+          return q.map((e) => {
+            if (!ids.has(e.id)) return e;
+            const { startedAt: _s, doneAt: _d, doneBy: _b, ...rest } = e;
+            return rest;
+          });
+      }
+      return q;
+    });
+    return said;
   },
 };
 
@@ -154,12 +229,12 @@ const watch: Tool = {
   },
 };
 
-const VIEWS = ['work', 'issue', 'pr', 'issues', 'prs', 'runs', 'events', 'rates'] as const;
+const VIEWS = ['queue', 'next', 'issue', 'pr', 'issues', 'prs', 'runs', 'events', 'rates'] as const;
 
 const view: Tool = {
   name: 'view',
   description:
-    'Read GitHub state through scout: work (this session\'s issues with their PRs, CI, running jobs and the agents on them), issue <number> (body and latest comments), pr <number> (checks and live jobs), issues and prs (open, in one repository), runs (recent workflow runs), events (the latest events scout saw), rates (api quota).',
+    'Read GitHub state through scout: queue (this session\'s timeline: what finished, what is under way with its PR, CI, running jobs and agents, and what waits, in order), next (the first waiting entry), issue <number> (body and latest comments), pr <number> (checks and live jobs), issues and prs (open, in one repository), runs (recent workflow runs), events (the latest events scout saw), rates (api quota).',
   inputSchema: {
     type: 'object',
     properties: {
@@ -173,9 +248,11 @@ const view: Tool = {
     const now = env.now();
     const what = str(input.what);
     switch (what) {
-      case 'work': {
-        const rows = await env.rows();
-        return rows.length ? rows.map((r) => workLine(r, now)).join('\n') : 'no work: sit an agent on a feat/<n> or fix/<n> branch, or track an issue';
+      case 'queue':
+        return queueText(await env.rows(), now);
+      case 'next': {
+        const row = (await env.rows()).find((r) => r.state === 'queued');
+        return row ? entryLine(row, now) : 'nothing waits in the queue';
       }
       case 'events': {
         const feed = await env.feed();
@@ -250,5 +327,5 @@ const log: Tool = {
   },
 };
 
-export const TOOLS: readonly Tool[] = [track, watch, view, log];
+export const TOOLS: readonly Tool[] = [queue, watch, view, log];
 

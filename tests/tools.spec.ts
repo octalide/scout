@@ -1,40 +1,60 @@
 import { describe, expect, it } from 'vitest';
 import { GitHub } from '../src/github.ts';
 import { TOOLS, type ToolEnv } from '../src/tools.ts';
-import type { Forge, Subscription, WorkItem } from '../src/types.ts';
-import { rowsOf } from '../src/work.ts';
+import { rowsOf } from '../src/queue.ts';
+import type { Entry, Forge, Subscription } from '../src/types.ts';
 import { check, forge, issue, iso, pull, T0 } from './fixtures.ts';
 
 const tool = (name: string) => TOOLS.find((t) => t.name === name)!;
 
 function env(f: Forge) {
-  const state = { work: [] as WorkItem[], subs: [] as Subscription[], polled: 0 };
+  const state = { queue: [] as Entry[], subs: [] as Subscription[], polled: 0 };
   let n = 0;
   const e: ToolEnv = {
     now: () => T0,
     gh: new GitHub(async () => ({ status: 500, headers: {}, text: '' }), async () => 't'),
     home: () => 'o/r',
-    work: async () => state.work,
-    setWork: async (c) => void (state.work = c(state.work)),
+    queue: async () => state.queue,
+    setQueue: async (c) => void (state.queue = c(state.queue)),
     subscriptions: async () => state.subs,
     setSubscriptions: async (c) => void (state.subs = c(state.subs)),
     forge: async () => (state.polled++, f),
-    rows: async () => rowsOf(state.work, new Map([[f.repo, f]]), [], []),
+    rows: async () => rowsOf(state.queue, new Map([[f.repo, f]]), [], []),
     feed: async () => [],
     id: () => `w${++n}`,
   };
   return { e, state };
 }
 
-describe('track', () => {
-  it('tracks open issues with a note, refuses closed ones, and removes', async () => {
-    const { e, state } = env(forge({ issues: [issue(1), issue(2, { state: 'closed', closedAt: iso(T0) })] }));
-    const out = await tool('track').run(e, { issues: [1, 2], note: 'design first' }, undefined);
-    expect(out).toBe('tracking o/r#1\nnot tracked, already closed: o/r#2');
-    expect(state.work).toEqual([{ repo: 'o/r', number: 1, source: 'track', note: 'design first', addedAt: T0 }]);
-    expect(await tool('view').run(e, { what: 'work' }, undefined)).toMatch(/^o\/r#1 \[open\] issue 1\n  nobody on it · no pr · tracked: design first/);
-    await tool('track').run(e, { issues: [1], remove: true }, undefined);
-    expect(state.work).toEqual([]);
+describe('queue', () => {
+  const q = (input: Record<string, unknown>, e: ToolEnv) => tool('queue').run(e, input, undefined);
+
+  it('lays out issues and steps in order, refusing closed and repeated issues', async () => {
+    const { e, state } = env(forge({ issues: [issue(1), issue(2, { state: 'closed', closedAt: iso(T0) }), issue(3)] }));
+    expect(await q({ action: 'add', items: ['1', '#2', 'o/r#3', 'release scout 0.2.0'] }, e)).toBe('added q1 o/r#1, q2 o/r#3, q3 release scout 0.2.0\no/r#2 is closed');
+    expect(await q({ action: 'add', items: ['1'] }, e)).toBe('added nothing\no/r#1 is already q1');
+    expect(await q({ action: 'add', items: ['bump the pin'], when: 'merged #14', at: 'before q2', note: 'after review' }, e)).toBe('added q4 bump the pin');
+    expect(state.queue.map((x) => x.id)).toEqual(['q1', 'q4', 'q2', 'q3']);
+    expect(state.queue[1]).toMatchObject({ text: 'bump the pin', when: { kind: 'merged', repo: 'o/r', pr: 14 }, note: 'after review' });
+  });
+
+  it('moves, starts, finishes, undoes, removes and clears', async () => {
+    const { e, state } = env(forge({ issues: [issue(1), issue(3)] }));
+    await q({ action: 'add', items: ['1', '3', 'release'] }, e);
+    await q({ action: 'move', items: ['q3'], at: 'top' }, e);
+    expect(state.queue.map((x) => x.id)).toEqual(['q3', 'q1', 'q2']);
+    await q({ action: 'start', items: ['#1'] }, e);
+    await q({ action: 'done', items: ['q3'] }, e);
+    expect(state.queue.map((x) => [x.id, x.startedAt !== undefined, x.doneBy])).toEqual([['q3', true, 'marked'], ['q1', true, undefined], ['q2', false, undefined]]);
+    const text = await tool('view').run(e, { what: 'queue' }, undefined);
+    expect(text.split('\n').filter((l) => /^(done|now|next):$/.test(l))).toEqual(['done:', 'now:', 'next:']);
+    expect(await tool('view').run(e, { what: 'next' }, undefined)).toMatch(/^q2 o\/r#3 issue 3\n  queued/);
+    await q({ action: 'undo', items: ['q1'] }, e);
+    expect(state.queue[1]?.startedAt).toBeUndefined();
+    expect(await q({ action: 'clear' }, e)).toBe('cleared 1 done entry');
+    await q({ action: 'remove', items: ['q2'] }, e);
+    expect(state.queue.map((x) => x.id)).toEqual(['q1']);
+    await expect(q({ action: 'done', items: ['q9'] }, e)).rejects.toThrow(/no entry q9/);
   });
 });
 

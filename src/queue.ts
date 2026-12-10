@@ -1,0 +1,206 @@
+import { isDone, isPassing, verdictOf } from './checks.ts';
+import { isRepoName } from './repo.ts';
+import type { Check, Condition, Entry, Forge, Issue, Job, Pull, RepoName, ScoutEvent, Verdict } from './types.ts';
+import { globMatch } from './watch.ts';
+import { branchFor, isLive, type Loop, pullFor, type Seat, seatIssue } from './work.ts';
+
+// done entries kept for the conversation, the oldest dropped past this
+export const DONE_KEPT = 200;
+
+export type EntryState = 'done' | 'active' | 'queued';
+
+export function stateOf(e: Entry): EntryState {
+  return e.doneAt !== undefined ? 'done' : e.startedAt !== undefined ? 'active' : 'queued';
+}
+
+export const entryName = (e: Entry): string => (e.issue ? `${e.issue.repo}#${e.issue.number}` : (e.text ?? e.id));
+
+// an issue as a call spells it: owner/repo#12, #12 or 12, the last two in the home repository
+export function parseIssue(text: string, home: RepoName | undefined): { repo: RepoName; number: number } | undefined {
+  const m = /^(?:([\w.-]+\/[\w.-]+))?#?(\d+)$/.exec(text.trim());
+  if (!m) return undefined;
+  const repo = (m[1] ?? home) as RepoName | undefined;
+  if (!repo || !isRepoName(repo)) throw new Error(`${text} names no repository: write owner/repo#${m[2]}`);
+  return { repo, number: Number(m[2]) };
+}
+
+// a step's condition as a call spells it: release [owner/repo] <tag glob>, or merged [owner/repo]#<pr>
+export function parseCondition(text: string, home: RepoName | undefined): Condition {
+  const [kind = '', ...rest] = text.trim().split(/\s+/);
+  const need = (repo: string | undefined): RepoName => {
+    const r = repo ?? home;
+    if (!r || !isRepoName(r)) throw new Error(`condition ${text} names no repository`);
+    return r;
+  };
+  if (kind === 'release') {
+    const [a, b] = rest;
+    if (!a) throw new Error('release takes a tag glob: release v0.2.*');
+    return b ? { kind, repo: need(a), glob: b } : { kind, repo: need(undefined), glob: a };
+  }
+  if (kind === 'merged') {
+    const ref = parseIssue(rest.join(''), home);
+    if (!ref) throw new Error('merged takes a pr: merged #14 or merged owner/repo#14');
+    return { kind, repo: ref.repo, pr: ref.number };
+  }
+  throw new Error('a condition is release [owner/repo] <tag glob> or merged [owner/repo]#<pr>');
+}
+
+export function conditionText(c: Condition): string {
+  return c.kind === 'release' ? `on release ${c.repo} ${c.glob}` : `on merge of ${c.repo}#${c.pr}`;
+}
+
+// the entry a call names: its id, or the issue it is about
+export function findEntry(queue: readonly Entry[], ref: string, home: RepoName | undefined): Entry | undefined {
+  const byId = queue.find((e) => e.id === ref.trim());
+  if (byId) return byId;
+  const issue = /^[\w./-]*#?\d+$/.test(ref.trim()) ? parseIssue(ref, home) : undefined;
+  return issue ? queue.find((e) => e.issue?.repo === issue.repo && e.issue.number === issue.number) : undefined;
+}
+
+export function nextId(queue: readonly Entry[]): string {
+  const n = queue.reduce((m, e) => Math.max(m, Number(e.id.slice(1)) || 0), 0);
+  return `q${n + 1}`;
+}
+
+// where new or moved entries go among the waiting ones: end, top, or before or after another entry
+export type Place = { at: 'end' | 'top' } | { at: 'before' | 'after'; ref: Entry };
+
+// entries placed in the queue. done and active entries keep where they are; order matters among the waiting
+export function place(queue: readonly Entry[], entries: readonly Entry[], where: Place): Entry[] {
+  const ids = new Set(entries.map((e) => e.id));
+  const rest = queue.filter((e) => !ids.has(e.id));
+  let at: number;
+  if (!('ref' in where)) {
+    const first = rest.findIndex((e) => stateOf(e) === 'queued');
+    at = where.at === 'end' || first < 0 ? rest.length : first;
+  } else {
+    const ref = where.ref;
+    const i = rest.findIndex((e) => e.id === ref.id);
+    if (i < 0) throw new Error(`${ref.id} is one of the entries being placed`);
+    at = where.at === 'before' ? i : i + 1;
+  }
+  return [...rest.slice(0, at), ...entries, ...rest.slice(at)];
+}
+
+// the oldest done entries past the cap go
+export function trim(queue: readonly Entry[]): Entry[] {
+  const done = queue.filter((e) => stateOf(e) === 'done').sort((a, b) => (a.doneAt ?? 0) - (b.doneAt ?? 0));
+  const drop = new Set(done.slice(0, Math.max(0, done.length - DONE_KEPT)).map((e) => e.id));
+  return drop.size ? queue.filter((e) => !drop.has(e.id)) : [...queue];
+}
+
+const issueIn = (forges: ReadonlyMap<RepoName, Forge>, i: { repo: RepoName; number: number }): Issue | undefined => forges.get(i.repo)?.issues.find((x) => x.number === i.number);
+
+// what the forge says finished an open entry, and when
+function finished(e: Entry, forges: ReadonlyMap<RepoName, Forge>): Pick<Entry, 'doneAt' | 'doneBy'> | undefined {
+  if (e.issue) {
+    const i = issueIn(forges, e.issue);
+    if (i?.state === 'closed') return { doneAt: Date.parse(i.closedAt ?? i.updatedAt), doneBy: 'closed' };
+  }
+  const c = e.when;
+  if (c?.kind === 'release') {
+    const r = forges.get(c.repo)?.releases.find((x) => x.publishedAt !== undefined && Date.parse(x.publishedAt) >= e.addedAt && globMatch(c.glob, x.tag));
+    if (r) return { doneAt: Date.parse(r.publishedAt!), doneBy: 'released' };
+  }
+  if (c?.kind === 'merged') {
+    const p = forges.get(c.repo)?.pulls.find((x) => x.number === c.pr && x.state === 'merged');
+    if (p) return { doneAt: Date.parse(p.closedAt ?? p.updatedAt), doneBy: 'merged' };
+  }
+  return undefined;
+}
+
+// the queue after a look at where the loops sit and what the forge says. a live loop on an issue's branch starts its
+// entry, or adds one started when the queue lacks it (unless the issue already closed); the forge finishes entries
+// whose issue closed or whose condition held
+export function reconcile(queue: readonly Entry[], seats: readonly Seat[], forges: ReadonlyMap<RepoName, Forge>, now: number): Entry[] {
+  let out = queue.map((e) => {
+    if (stateOf(e) === 'done') return e;
+    const end = finished(e, forges);
+    return end ? { ...e, ...end, startedAt: e.startedAt ?? end.doneAt } : e;
+  });
+  for (const s of seats) {
+    if (!isLive(s.loop)) continue;
+    const at = seatIssue(s);
+    if (!at) continue;
+    const held = out.find((e) => e.issue?.repo === at.repo && e.issue.number === at.number);
+    if (held) {
+      if (stateOf(held) === 'queued') out = out.map((e) => (e === held ? { ...e, startedAt: now } : e));
+      continue;
+    }
+    if (issueIn(forges, at)?.state === 'closed') continue;
+    out.push({ id: nextId(out), issue: at, source: 'branch', addedAt: now, startedAt: now });
+  }
+  return trim(out);
+}
+
+// one entry joined with the forge, the loops on it and its latest event
+export type EntryRow = {
+  entry: Entry;
+  state: EntryState;
+  title: string;
+  issue?: Issue;
+  pull?: Pull;
+  verdict: Verdict;
+  checks: Check[];
+  // jobs of the pr head's runs that are running or failed, with their current step
+  jobs: Job[];
+  loops: Loop[];
+  branch?: string;
+  last?: ScoutEvent;
+};
+
+// whether an event is about an entry: its issue or pr, or the release or pr its condition waits on
+export function eventFor(entry: Entry, pull: Pull | undefined, e: ScoutEvent): boolean {
+  if (entry.issue && e.repo === entry.issue.repo && (e.issue === entry.issue.number || (pull !== undefined && e.pr === pull.number))) return true;
+  const c = entry.when;
+  if (c && e.repo === c.repo) return c.kind === 'release' ? e.kind === 'release' && e.tag !== undefined && globMatch(c.glob, e.tag) : e.pr === c.pr;
+  return false;
+}
+
+export function rowOf(entry: Entry, forges: ReadonlyMap<RepoName, Forge>, seats: readonly Seat[], feed: readonly ScoutEvent[]): EntryRow {
+  const f = entry.issue ? forges.get(entry.issue.repo) : undefined;
+  const n = entry.issue?.number;
+  const issue = entry.issue ? issueIn(forges, entry.issue) : undefined;
+  const pull = f && n !== undefined ? pullFor(n, f.pulls) : undefined;
+  const checks = pull?.state === 'open' ? pull.checks : [];
+  const runs = new Set(checks.map((c) => c.run).filter((r): r is number => r !== undefined));
+  const jobs = (f?.runs ?? []).filter((r) => runs.has(r.id)).flatMap((r) => r.jobs ?? []).filter((j) => !isDone(j.state) || !isPassing(j.state));
+  const on = n === undefined ? [] : seats.filter((s) => isLive(s.loop) && s.repo === entry.issue!.repo && s.branch !== undefined && (branchFor(n, s.branch) || s.branch === pull?.head));
+  const last = [...feed].reverse().find((e) => eventFor(entry, pull, e));
+  const branch = pull?.head ?? on.find((s) => s.branch)?.branch;
+  return {
+    entry,
+    state: stateOf(entry),
+    title: issue?.title ?? entry.text ?? entryName(entry),
+    ...(issue ? { issue } : {}),
+    ...(pull ? { pull } : {}),
+    verdict: verdictOf(checks),
+    checks,
+    jobs,
+    loops: on.map((s) => s.loop),
+    ...(branch ? { branch } : {}),
+    ...(last ? { last } : {}),
+  };
+}
+
+export function rowsOf(queue: readonly Entry[], forges: ReadonlyMap<RepoName, Forge>, seats: readonly Seat[], feed: readonly ScoutEvent[]): EntryRow[] {
+  return queue.map((e) => rowOf(e, forges, seats, feed));
+}
+
+// the repositories worth polling: those of open entries and their conditions, the subscriptions and the live loops
+export function reposOf(queue: readonly Entry[], subscribed: readonly RepoName[], seats: readonly Seat[]): RepoName[] {
+  const out = new Set<RepoName>();
+  for (const e of queue) {
+    if (stateOf(e) === 'done') continue;
+    if (e.issue) out.add(e.issue.repo);
+    if (e.when) out.add(e.when.repo);
+  }
+  for (const r of subscribed) out.add(r);
+  for (const s of seats) if (s.repo && isLive(s.loop)) out.add(s.repo);
+  return [...out].sort();
+}
+
+// issue numbers per repository whose state matters: every open entry's issue, read by number when the snapshot misses it
+export function pinnedOf(queue: readonly Entry[], repo: RepoName): number[] {
+  return queue.filter((e) => stateOf(e) !== 'done' && e.issue?.repo === repo).map((e) => e.issue!.number);
+}
