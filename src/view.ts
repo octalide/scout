@@ -87,7 +87,7 @@ function eventRow(e: ScoutEvent, owners: number, now: number): Row {
   ];
 }
 
-export type PaneInput = { rows: readonly EntryRow[]; feed: readonly ScoutEvent[]; now: number; height: number; cols: number; error?: string };
+export type PaneInput = { rows: readonly EntryRow[]; feed: readonly ScoutEvent[]; now: number; height: number; cols: number; failing?: string; unreadable?: string };
 
 // finished entries shown in the pane; the rest stay in view queue
 export const DONE_SHOWN = 3;
@@ -106,7 +106,9 @@ export function paneRows(p: PaneInput): Row[] {
   const failing = active.filter((r) => r.pull?.state === 'open' && r.verdict === 'failure').length;
   const running = active.filter((r) => r.pull?.state === 'open' && r.verdict === 'pending').length;
   const out: Row[] = [];
-  if (p.error) out.push([{ text: p.error, color: 'red' }], []);
+  if (p.failing) out.push([{ text: p.failing, color: 'red' }]);
+  if (p.unreadable) out.push([{ text: p.unreadable, dim: true }]);
+  if (p.failing || p.unreadable) out.push([]);
   if (done.length) {
     const shown = done.slice(-DONE_SHOWN);
     out.push(heading('DONE', [{ text: `  ${done.length}${done.length > shown.length ? `, last ${shown.length}` : ''}`, dim: true }]));
