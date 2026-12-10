@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.2
+
+- DONE, NOW and NEXT are one aligned table, a line an entry, under one header: issue, title, pr, ci and agent. Failing jobs take one more line. Running jobs and their step move to `view pr`, and the last event stays in EVENTS. The title takes the width left, and the agent column drops on a narrow pane (#26).
+
 ## 0.2.1
 
 - `queue`, `watch` and `view` are in the agent's own tool list rather than behind ToolSearch, so an agent sees them before it reaches for `gh`. Their descriptions say to prefer scout for reading GitHub state and waiting on it, and `log` stays deferred with a search hint (#23).
