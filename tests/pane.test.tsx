@@ -1,4 +1,4 @@
-import { expect, test, type TestBody } from 'claude-code/testing';
+import { expect, mock, test, type TestBody } from 'claude-code/testing';
 
 const PANE = {
   plugin: 'scout',
@@ -9,6 +9,9 @@ const PANE = {
 
 // the engine beneath the mod, answering what its start asks for; no process or network runs here, so its polls fail
 function engine(on: Parameters<TestBody>[1]) {
+  mock.clock(on, { now: Date.parse('2026-10-01T12:00:00Z') });
+  on('ui.status', () => ({ value: undefined }));
+  on('ui.log', () => ({ value: undefined }));
   on('command.register', () => ({ value: { command: 'scout' } }));
   on('tool.register', (_, e) => ({ value: { tool: `mcp__scout__${e.name}` } }));
   on('ui.open', () => ({ value: { isPlaced: true } }));

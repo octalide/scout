@@ -1,0 +1,47 @@
+import type { Http } from '../src/github.ts';
+
+const iso = (ms: number) => new Date(ms).toISOString();
+const T0 = Date.parse('2026-10-01T12:00:00Z');
+
+export type Gql = { number: number; title: string; checks?: { name: string; status: string; conclusion: string | null }[] };
+
+// a fake api.github.com over one repository: issue and pr lists, runs and releases, each with an etag that moves
+// whenever its body does
+export function fakeGitHub() {
+  const world = { issues: [] as Gql[], pulls: [] as Gql[], runs: [] as unknown[], releases: [] as unknown[], snapshots: 0, requests: 0 };
+  const author = { login: 'alice', __typename: 'User' };
+  const body = (path: string): unknown => {
+    if (path.includes('/issues?')) return [...world.issues, ...world.pulls].slice(0, 1);
+    if (path.includes('/actions/runs?')) return { workflow_runs: world.runs };
+    if (path.includes('/releases?')) return world.releases;
+    return [];
+  };
+  const http: Http = async (url, init) => {
+    world.requests++;
+    const path = url.replace('https://api.github.com/', '');
+    if (path === 'graphql') {
+      world.snapshots++;
+      const repository = {
+        defaultBranchRef: { name: 'main' },
+        issues: { nodes: world.issues.map((i) => ({ number: i.number, title: i.title, url: `u/${i.number}`, createdAt: iso(T0), updatedAt: iso(T0), author, labels: { nodes: [] }, assignees: { nodes: [] }, comments: { totalCount: 0, nodes: [] } })) },
+        closedIssues: { nodes: [] },
+        pullRequests: {
+          nodes: world.pulls.map((p) => ({
+            number: p.number, title: p.title, url: `u/${p.number}`, isDraft: false, createdAt: iso(T0), updatedAt: iso(T0), author,
+            headRefName: `feat/${p.number - 100}`, headRefOid: 'a'.repeat(40), baseRefName: 'main', closingIssuesReferences: { nodes: [{ number: p.number - 100 }] },
+            comments: { totalCount: 0, nodes: [] }, reviews: { totalCount: 0, nodes: [] },
+            commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: (p.checks ?? []).map((c, k) => ({ __typename: 'CheckRun', databaseId: k + 1, name: c.name, status: c.status, conclusion: c.conclusion, detailsUrl: null, startedAt: null, completedAt: null, checkSuite: { workflowRun: { databaseId: 9, workflow: { name: 'ci' } } } })) } } } }] },
+          })),
+        },
+        closedPulls: { nodes: [] },
+      };
+      return { status: 200, headers: {} as Record<string, string>, text: JSON.stringify({ data: { repository } }) };
+    }
+    const text = JSON.stringify(body(path));
+    const etag = `"${text.length}:${[...text].reduce((h, c) => (h * 31 + c.charCodeAt(0)) | 0, 7)}"`;
+    if (init.headers['if-none-match'] === etag) return { status: 304, headers: { etag }, text: '' };
+    return { status: 200, headers: { etag }, text };
+  };
+  return { world, http };
+}
+
