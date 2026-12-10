@@ -1,7 +1,9 @@
 {
   "compilerOptions": {
     "target": "es2023",
-    "lib": ["es2023"],
+    "lib": [
+      "es2023"
+    ],
     "types": [],
     "module": "esnext",
     "moduleResolution": "bundler",
@@ -15,7 +17,16 @@
     "jsxFactory": "h",
     "jsxFragmentFactory": "Fragment",
     "baseUrl": ".",
-    "paths": { "claude-code": ["types/vendor/claude-code.d.ts"] }
+    "paths": {
+      "claude-code": [
+        "types/vendor/claude-code.d.ts"
+      ]
+    }
   },
-  "include": ["types", "hooks", "src"]
+  "include": [
+    "types",
+    "hooks",
+    "src",
+    "tests/**/*.test.tsx"
+  ]
 }
