@@ -249,7 +249,7 @@ export const register: Register = (on) => {
     const r: Runtime = { gh: client($), pollers: new Map(), schedule: new Map(), remotes: new Map(), seats: [], forges: new Map(), mailbox: mailbox($), inflight: new Map(), pending: [], ticking: false, timers: [] };
     rt = r;
     await r.mailbox.restore(await read($, lettersAtom));
-    for (const t of TOOLS) await $.tool.register({ name: t.name, description: t.description, inputSchema: t.inputSchema });
+    for (const t of TOOLS) await $.tool.register({ name: t.name, description: t.description, inputSchema: t.inputSchema, ...t.placement });
     await $.command.register({ name: PLUGIN, description: 'scout: open the pane of the queue, PRs, CI and events' });
     void $.ui.open({ id: PANE, title: 'scout' });
     r.timers.push($.clock.every(TICK_MS, () => void tick($, r)));

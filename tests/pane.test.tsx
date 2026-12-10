@@ -8,12 +8,15 @@ const PANE = {
 } as const;
 
 // the engine beneath the mod, answering what its start asks for; no process or network runs here, so its polls fail
-function engine(on: Parameters<TestBody>[1]) {
+function engine(on: Parameters<TestBody>[1], placed = new Map<string, unknown>()) {
   mock.clock(on, { now: Date.parse('2026-10-01T12:00:00Z') });
   on('ui.status', () => ({ value: undefined }));
   on('ui.log', () => ({ value: undefined }));
   on('command.register', () => ({ value: { command: 'scout' } }));
-  on('tool.register', (_, e) => ({ value: { tool: `mcp__scout__${e.name}` } }));
+  on('tool.register', (_, e) => {
+    placed.set(e.name, e.isDeferred);
+    return { value: { tool: `mcp__scout__${e.name}` } };
+  });
   on('ui.open', () => ({ value: { isPlaced: true } }));
   on('session.start', (_, e) => ({ cwd: e.cwd }));
 }
@@ -34,4 +37,12 @@ test('the pane draws its work and events on every surface', async ($, on) => {
     expect((await ui.find({ type: 'Text', text: /release v1/ }))?.text).toMatch(/r release v1.0.0 published by alice/);
     await ui.unmount();
   }
+});
+
+test('the tools an agent reaches for first are in its own tool list, not behind ToolSearch', async ($, on) => {
+  const placed = new Map<string, unknown>();
+  engine(on, placed);
+  on('state.get', () => ({ value: { value: undefined, version: 0 } }));
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true });
+  expect([...placed]).toEqual([['queue', false], ['watch', false], ['view', false], ['log', true]]);
 });

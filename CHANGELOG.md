@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.1
+
+- `queue`, `watch` and `view` are in the agent's own tool list rather than behind ToolSearch, so an agent sees them before it reaches for `gh`. Their descriptions say to prefer scout for reading GitHub state and waiting on it, and `log` stays deferred with a search hint (#23).
+
 ## 0.2.0
 
 - The work set is now the session's queue, and its timeline: issues and steps in order, each stamped as it starts and finishes. A step finishes on a release or a merge it names, or when marked done. `queue` replaces `track`, and `view` gains `queue` and `next`. The pane reads DONE (the last three), NOW and NEXT above the events. A session from 0.1.0 starts with an empty queue once (#16).

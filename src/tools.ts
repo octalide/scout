@@ -28,10 +28,14 @@ export type ToolEnv = {
 };
 
 // one tool the model calls as mcp__scout__<name>; agent is the calling loop, undefined for the main loop
+// how the engine lists a tool: in the prompt's own tool list or behind ToolSearch, and what search and the model read
+export type Placement = { isDeferred: boolean; isReadOnly?: true; searchHint: string; whenToUse: string };
+
 export type Tool = {
   name: string;
   description: string;
   inputSchema: Record<string, unknown>;
+  placement: Placement;
   run: (env: ToolEnv, input: Record<string, unknown>, agent: string | undefined) => Promise<string>;
 };
 
@@ -89,6 +93,7 @@ const queue: Tool = {
   name: 'queue',
   description:
     "The session's queue of work, which is also its timeline: issues and free-form steps in the order they are meant to happen, each stamped as it starts and finishes. The scout pane shows what finished last, what is under way and what is next. add takes items, each an issue (owner/repo#12, #12 or 12 in repo) or a step of free text, such as a release or a pin bump; a step's when completes it on its own: \"release [owner/repo] <tag glob>\" or \"merged [owner/repo]#<pr>\". An issue finishes when it closes. An issue starts on its own when a loop sits on its branch (feat/12, fix/12), or when a subagent's description (or name) names it (owner/repo#12, or #12 in its repository), once scout sees it is an issue, and joins the queue if it is not in it. How work is split among agents is yours to choose: naming an agent for its issues is optional, and puts them on its row in the agent list. move places entries (at: end, top, before <entry>, after <entry>), start and done mark them, undo puts a started or done entry back to waiting, remove drops them, clear drops every done entry. Entries are named by id (q3) or by issue. Plan a run of work by adding it in order in one call.",
+  placement: { isDeferred: false, searchHint: 'session queue plan timeline issues steps', whenToUse: 'Plan, reorder, start or finish the issues and steps of this session.' },
   inputSchema: {
     type: 'object',
     properties: {
@@ -183,7 +188,8 @@ const queue: Tool = {
 const watch: Tool = {
   name: 'watch',
   description:
-    'Subscribe to repository events, delivered to you as they happen instead of polling. scope is repo, issue <n>, pr <n>, branch <name>, run <id>, tag <glob> or release. ci is settled (every verdict), failures (default), all or none. until settled, merged, closed or an ISO time removes it once reached. An event rides your next tool call; once you end your turn it arrives as a message that resumes you. To wait for CI on your PR: scope "pr <n>", until "settled", sha the head you pushed, then end your turn; never sleep or poll. unsubscribe takes the id, list shows the session\'s.',
+    'Subscribe to repository events, delivered to you as they happen instead of polling. Prefer it to gh for waiting on anything on GitHub. scope is repo, issue <n>, pr <n>, branch <name>, run <id>, tag <glob> or release. ci is settled (every verdict), failures (default), all or none. until settled, merged, closed or an ISO time removes it once reached. An event rides your next tool call; once you end your turn it arrives as a message that resumes you. To wait for CI on your PR: scope "pr <n>", until "settled", sha the head you pushed, then end your turn; never sleep or poll. unsubscribe takes the id, list shows the session\'s.',
+  placement: { isDeferred: false, searchHint: 'github subscribe wait ci checks pr issue release events', whenToUse: 'Wait on CI, a PR, an issue or a release, or follow a repository, instead of polling gh.' },
   inputSchema: {
     type: 'object',
     properties: {
@@ -234,7 +240,8 @@ const VIEWS = ['queue', 'next', 'issue', 'pr', 'issues', 'prs', 'runs', 'events'
 const view: Tool = {
   name: 'view',
   description:
-    'Read GitHub state through scout: queue (this session\'s timeline: what finished, what is under way with its PR, CI, running jobs and agents, and what waits, in order), next (the first waiting entry), issue <number> (body and latest comments), pr <number> (checks and live jobs), issues and prs (open, in one repository), runs (recent workflow runs), events (the latest events scout saw), rates (api quota).',
+    'Read GitHub state through scout, which answers from its own conditional polls and costs no API quota when nothing moved. Prefer it to gh for reading: queue (this session\'s timeline: what finished, what is under way with its PR, CI, running jobs and agents, and what waits, in order), next (the first waiting entry), issue <number> (body and latest comments), pr <number> (checks and live jobs), issues and prs (open, in one repository), runs (recent workflow runs), events (the latest events scout saw), rates (api quota).',
+  placement: { isDeferred: false, isReadOnly: true, searchHint: 'github issue pr checks runs jobs events rates', whenToUse: 'Read issues, PRs with their checks and running jobs, runs and events, instead of gh.' },
   inputSchema: {
     type: 'object',
     properties: {
@@ -302,7 +309,8 @@ const view: Tool = {
 
 const log: Tool = {
   name: 'log',
-  description: 'A CI job\'s log, trimmed to its errors and what led up to them by default, or to a grep or a tail. Give job (an id from view pr or view runs), or run to read every failed job of that run.',
+  description: 'A CI job\'s log, in place of gh run view --log, trimmed to its errors and what led up to them by default, or to a grep or a tail. Give job (an id from view pr or view runs), or run to read every failed job of that run.',
+  placement: { isDeferred: true, isReadOnly: true, searchHint: 'github actions ci job log failure grep tail', whenToUse: 'Read a CI job log trimmed to its errors, or grep or tail it, instead of gh run view --log.' },
   inputSchema: {
     type: 'object',
     properties: {
