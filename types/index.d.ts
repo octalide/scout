@@ -198,7 +198,7 @@ declare module 'claude-code' {
     scout: {
       work: Shaped<ScoutWorkItem[]>;
       subscriptions: Shaped<ScoutSubscription[]>;
-      forge: StateFamily<Shaped<ScoutForge>>;
+      forge: StateFamily<Shaped<ScoutForge | null>>;
       // the latest events seen across the polled repositories, newest last, for the pane
       feed: Shaped<ScoutEvent[]>;
       // events not yet handed to the loop they are for
