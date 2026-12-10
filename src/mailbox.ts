@@ -1,0 +1,161 @@
+import type { Letter, ScoutEvent } from './types.ts';
+
+export type Timer = { cancel: () => void };
+
+export type MailHost = {
+  now: () => number;
+  // keeps what still waits, so a reload hands it on
+  save: (letters: Letter[]) => Promise<void>;
+  // a turn of the main loop's own; false when a hook dropped it, so no turn comes of it
+  submit: (text: string) => Promise<boolean>;
+  // undefined once the engine queued it, else why it refused
+  send: (agent: string, text: string) => Promise<string | undefined>;
+  // an agent nothing can reach any more: its subscriptions go
+  orphan: (agent: string) => Promise<void>;
+  // the agent's status as the engine lists it now; undefined when it is not listed
+  status: (agent: string) => Promise<string | undefined>;
+  after: (ms: number, fn: () => Promise<void>) => Timer;
+  log: (line: string) => void;
+};
+
+// how long a letter waits for its agent's next tool call before it goes by message
+export const GRACE_MS = 60_000;
+
+const FINISHED: ReadonlySet<string> = new Set(['completed', 'failed', 'killed']);
+
+// events as one text: grouped under a header per repository, each with its detail and link
+export function deliveryText(events: readonly ScoutEvent[]): string {
+  const groups = new Map<string, string[]>();
+  for (const e of events) {
+    const lines = groups.get(e.repo) ?? [];
+    lines.push(e.text, ...(e.detail ?? []).map((d) => `  ${d}`), ...(e.url ? [`  ${e.url}`] : []));
+    groups.set(e.repo, lines);
+  }
+  return [...groups].map(([repo, lines]) => [`[scout ${repo}]`, ...lines].join('\n')).join('\n\n');
+}
+
+// where a letter lands. one for the main loop rides its next tool call while a turn runs; between turns, every letter
+// waiting goes as one prompt, which starts a turn. one for an agent rides that agent's next tool call; after the grace,
+// or at once when the agent has ended, it goes as a message, which resumes an ended agent. a message the engine refuses
+// goes to the main loop as a relay and the agent's subscriptions go
+export class Mailbox {
+  private waiting: Letter[] = [];
+  private readonly timers = new Map<string, Timer>();
+  // a main-loop turn runs, or a prompt this mailbox submitted is on its way to one: either ends at turn.complete
+  private busy = false;
+  // main-loop turn events seen, so a submission can tell whether they took over the busy flag while it waited
+  private moves = 0;
+  private readonly host: MailHost;
+
+  constructor(host: MailHost) {
+    this.host = host;
+  }
+
+  // what a reload kept: main-loop letters wait for the next turn's end or tool call, an agent's are armed again
+  async restore(letters: readonly Letter[]): Promise<void> {
+    for (const l of letters) await this.receive(l.event, l.agent, l.at);
+  }
+
+  async receive(event: ScoutEvent, agent: string | undefined, at = this.host.now()): Promise<void> {
+    if (this.waiting.some((l) => l.event.id === event.id && l.agent === agent)) return;
+    this.waiting.push({ event, ...(agent !== undefined ? { agent } : {}), at });
+    await this.host.save(this.waiting);
+    if (agent === undefined) return this.prompt();
+    const status = await this.host.status(agent);
+    if (status === undefined || FINISHED.has(status)) return this.flush(agent);
+    this.arm(agent, Math.max(0, at + GRACE_MS - this.host.now()));
+  }
+
+  // the text that rides a tool call's result: what waits for the calling loop
+  async attach(agent: string | undefined): Promise<string | undefined> {
+    const mine = this.take(agent ?? '');
+    if (!mine.length) return undefined;
+    this.disarm(agent ?? '');
+    await this.host.save(this.waiting);
+    return deliveryText(mine.map((l) => l.event));
+  }
+
+  turnStarted(): void {
+    this.busy = true;
+    this.moves++;
+  }
+
+  // a main-loop turn ended: what is still waiting starts the next one
+  async turnEnded(): Promise<void> {
+    this.busy = false;
+    this.moves++;
+    await this.prompt();
+  }
+
+  // an agent's loop ended: what waits for it goes now, as a message that resumes it
+  async agentEnded(agent: string): Promise<void> {
+    if (this.waiting.some((l) => l.agent === agent)) await this.flush(agent);
+  }
+
+  pending(): number {
+    return this.waiting.length;
+  }
+
+  stop(): void {
+    for (const t of this.timers.values()) t.cancel();
+    this.timers.clear();
+  }
+
+  private take(key: string): Letter[] {
+    const mine = this.waiting.filter((l) => (l.agent ?? '') === key).sort((a, b) => a.at - b.at);
+    this.waiting = this.waiting.filter((l) => (l.agent ?? '') !== key);
+    return mine;
+  }
+
+  private arm(key: string, ms: number): void {
+    if (this.timers.has(key)) return;
+    this.timers.set(
+      key,
+      this.host.after(ms, async () => {
+        this.timers.delete(key);
+        await this.flush(key);
+      }),
+    );
+  }
+
+  private disarm(key: string): void {
+    this.timers.get(key)?.cancel();
+    this.timers.delete(key);
+  }
+
+  // the main loop's waiting letters as one prompt, unless a turn runs or one is on its way
+  private async prompt(): Promise<void> {
+    while (!this.busy && this.waiting.some((l) => l.agent === undefined)) {
+      this.busy = true;
+      const moves = this.moves;
+      const text = await this.attach(undefined);
+      if (text !== undefined) await this.submit(text, false);
+      else if (moves === this.moves) this.busy = false;
+    }
+  }
+
+  // a prompt holds the loop busy until its turn ends; one a hook dropped starts no turn, so the loop goes back to how
+  // it was, unless a turn started or ended meanwhile and the turn events hold the flag
+  private async submit(text: string, was: boolean): Promise<void> {
+    this.busy = true;
+    const moves = this.moves;
+    if (await this.host.submit(text)) return;
+    this.host.log('scout: a prompt of events was dropped by a hook');
+    if (moves === this.moves) this.busy = was;
+  }
+
+  private async flush(agent: string): Promise<void> {
+    const text = await this.attach(agent);
+    if (text === undefined) return;
+    let refused: string | undefined;
+    try {
+      refused = await this.host.send(agent, text);
+    } catch (e) {
+      refused = (e as Error).message;
+    }
+    if (refused === undefined) return;
+    this.host.log(`scout: a message to agent ${agent} was refused (${refused}); relayed to the main loop`);
+    await this.submit([`[scout relay] for agent ${agent}, which a message could not reach (${refused}); its subscriptions are dropped`, text].join('\n'), this.busy);
+    await this.host.orphan(agent);
+  }
+}

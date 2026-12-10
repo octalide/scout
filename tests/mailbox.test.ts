@@ -1,0 +1,85 @@
+import { describe, expect, it } from 'vitest';
+import { GRACE_MS, Mailbox } from '../src/mailbox.ts';
+import type { Letter, ScoutEvent } from '../src/types.ts';
+
+function harness(status: Record<string, string | undefined>, refuse?: string, drop = false) {
+  const out = { submitted: [] as string[], sent: [] as [string, string][], orphaned: [] as string[], saved: [] as Letter[][], timers: [] as { ms: number; fn: () => Promise<void> }[] };
+  const now = 1_000_000;
+  const box = new Mailbox({
+    now: () => now,
+    save: async (l) => void out.saved.push([...l]),
+    submit: async (t) => {
+      out.submitted.push(t);
+      return !drop;
+    },
+    send: async (a, t) => {
+      out.sent.push([a, t]);
+      return refuse;
+    },
+    orphan: async (a) => void out.orphaned.push(a),
+    status: async (a) => status[a],
+    after: (ms, fn) => {
+      out.timers.push({ ms, fn });
+      return { cancel: () => (out.timers = out.timers.filter((t) => t.fn !== fn)) };
+    },
+    log: () => {},
+  });
+  const ev = (id: string, repo: `${string}/${string}` = 'o/r'): ScoutEvent => ({ id, kind: 'issue', repo, at: now, tags: [], text: `text ${id}` });
+  return { box, out, ev };
+}
+
+describe('mailbox', () => {
+  it('rides the next tool call while a turn runs, and sends what the turn left as one prompt when it ends', async () => {
+    const h = harness({});
+    h.box.turnStarted();
+    await h.box.receive(h.ev('e1'), undefined);
+    expect(h.out.submitted).toEqual([]);
+    expect(await h.box.attach(undefined)).toBe('[scout o/r]\ntext e1');
+    await h.box.receive(h.ev('e2'), undefined);
+    await h.box.receive(h.ev('e3', 'o/x'), undefined);
+    await h.box.turnEnded();
+    expect(h.out.submitted).toEqual(['[scout o/r]\ntext e2\n\n[scout o/x]\ntext e3']);
+  });
+
+  it('starts a turn when idle, and holds what lands before that turn ends for one more prompt', async () => {
+    const h = harness({});
+    await h.box.receive(h.ev('e1'), undefined);
+    await h.box.receive(h.ev('e2'), undefined);
+    expect(h.out.submitted.length).toBe(1);
+    await h.box.turnEnded();
+    expect(h.out.submitted).toEqual(['[scout o/r]\ntext e1', '[scout o/r]\ntext e2']);
+  });
+
+  it('frees the loop when a hook drops the prompt', async () => {
+    const h = harness({}, undefined, true);
+    await h.box.receive(h.ev('e1'), undefined);
+    await h.box.receive(h.ev('e2'), undefined);
+    expect(h.out.submitted.length).toBe(2);
+  });
+
+  it('holds an agent letter for its next tool call, then messages it after the grace', async () => {
+    const h = harness({ A: 'running' });
+    await h.box.receive(h.ev('e1'), 'A');
+    expect(h.out.timers[0]?.ms).toBe(GRACE_MS);
+    await h.out.timers[0]!.fn();
+    expect(h.out.sent).toEqual([['A', '[scout o/r]\ntext e1']]);
+  });
+
+  it('messages an agent that has ended at once, and relays and orphans it when refused', async () => {
+    const h = harness({ A: 'completed' }, 'no such agent');
+    await h.box.receive(h.ev('e1'), 'A');
+    expect(h.out.sent.length).toBe(1);
+    expect(h.out.submitted[0]).toMatch(/^\[scout relay\] for agent A/);
+    expect(h.out.orphaned).toEqual(['A']);
+  });
+
+  it('keeps one letter per event and loop, and saves what waits', async () => {
+    const h = harness({ A: 'running' });
+    await h.box.receive(h.ev('e1'), 'A');
+    await h.box.receive(h.ev('e1'), 'A');
+    expect(h.out.saved.at(-1)?.length).toBe(1);
+    expect(await h.box.attach('A')).toBe('[scout o/r]\ntext e1');
+    expect(await h.box.attach('A')).toBeUndefined();
+    expect(h.out.saved.at(-1)).toEqual([]);
+  });
+});
