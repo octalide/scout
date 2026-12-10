@@ -1,5 +1,5 @@
 // one http exchange as scout needs it; the mod hands in the engine's fetch, a test its own
-export type Http = (url: string, init: { method: string; headers: Record<string, string>; body?: string; timeoutMs: number }) => Promise<{ status: number; headers: Record<string, string>; text: string }>;
+export type Http = (url: string, init: { method: string; headers: Record<string, string>; body?: string; timeoutMs: number; redirect?: 'manual' }) => Promise<{ status: number; headers: Record<string, string>; text: string }>;
 
 export type TokenSource = () => Promise<string>;
 
@@ -52,6 +52,23 @@ export class GitHub {
     return (await this.request(path, {})).text;
   }
 
+  // a body github serves by redirect (a job's log). each hop is followed by hand: one on the api keeps the token, and the
+  // signed location on another host is read without it, so the token never leaves for that host
+  async redirected(path: string): Promise<string> {
+    let res = await this.request(path, {}, { redirect: 'manual' });
+    for (let hop = 0; hop < 5; hop++) {
+      const location = res.headers['location'];
+      if (res.status < 300 || res.status >= 400 || !location) return res.text;
+      if (location.startsWith(`${API}/`)) {
+        res = await this.request(location.slice(API.length + 1), {}, { redirect: 'manual' });
+        continue;
+      }
+      res = await this.http(location, { method: 'GET', headers: { 'user-agent': 'scout' }, timeoutMs: 60_000, redirect: 'manual' });
+      if (res.status >= 400) throw new GitHubError(`GET ${path}: redirect answered http ${res.status}`, res.status);
+    }
+    throw new GitHubError(`GET ${path}: too many redirects`, 310);
+  }
+
   // partial takes what resolved despite not-found errors, the field that did not resolve coming back null
   async graphql<T>(query: string, variables: Record<string, unknown>, opts: { partial?: boolean } = {}): Promise<T> {
     const res = await this.request('graphql', { 'content-type': 'application/json' }, { method: 'POST', body: JSON.stringify({ query, variables }) });
@@ -61,12 +78,13 @@ export class GitHub {
     return out.data;
   }
 
-  private async request(path: string, headers: Record<string, string>, init: { method?: string; body?: string } = {}, retried = false): Promise<{ status: number; headers: Record<string, string>; text: string }> {
+  private async request(path: string, headers: Record<string, string>, init: { method?: string; body?: string; redirect?: 'manual' } = {}, retried = false): Promise<{ status: number; headers: Record<string, string>; text: string }> {
     this.token ??= await this.tokens();
     const method = init.method ?? 'GET';
     const res = await this.http(`${API}/${path}`, {
       method,
       ...(init.body !== undefined ? { body: init.body } : {}),
+      ...(init.redirect ? { redirect: init.redirect } : {}),
       headers: {
         accept: 'application/vnd.github+json',
         authorization: `Bearer ${this.token}`,
