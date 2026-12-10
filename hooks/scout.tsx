@@ -107,7 +107,9 @@ async function forgeOf($: $, r: Runtime, repo: RepoName): Promise<Forge | undefi
 function pollNow($: $, r: Runtime, repo: RepoName, pinned: number[]): Promise<void> {
   const held = r.inflight.get(repo);
   if (held) return held;
-  const run = pollRepo($, r, repo, pinned, Date.now())
+  const run = $.clock
+    .now()
+    .then((now) => pollRepo($, r, repo, pinned, now))
     .then((events) => void r.pending.push(...events))
     .finally(() => r.inflight.delete(repo));
   r.inflight.set(repo, run);
@@ -163,7 +165,7 @@ async function tick($: $, r: Runtime): Promise<void> {
   if (r.ticking) return;
   r.ticking = true;
   try {
-    const now = Date.now();
+    const now = await $.clock.now();
     const seats = await seatsOf($, r);
     const moved = JSON.stringify(seats) !== JSON.stringify(r.seats);
     r.seats = seats;
@@ -192,9 +194,9 @@ async function tick($: $, r: Runtime): Promise<void> {
   }
 }
 
-function toolEnv($: $, r: Runtime): ToolEnv {
+function toolEnv($: $, r: Runtime, now: number): ToolEnv {
   return {
-    now: Date.now,
+    now: () => now,
     gh: r.gh,
     home: () => r.seats.find((s) => s.loop.id === undefined)?.repo,
     work: () => read($, workAtom),
@@ -218,7 +220,7 @@ function toolEnv($: $, r: Runtime): ToolEnv {
 
 function mailbox($: $): Mailbox {
   return new Mailbox({
-    now: Date.now,
+    now: () => $.clock.now(),
     save: async (letters) => void (await update($, lettersAtom, () => letters)),
     submit: async (text) => (await $.prompt.submit({ text })).drop === undefined,
     send: async (agent, text) => {
@@ -286,7 +288,7 @@ export const register: Register = (on) => {
       if (!r) return { deny: 'scout is starting; call it again in a moment' };
       if (!r.seats.length) r.seats = await seatsOf($, r);
       try {
-        return { result: [{ type: 'text' as const, text: await t.run(toolEnv($, r), e as unknown as Record<string, unknown>, e.agentId) }] };
+        return { result: [{ type: 'text' as const, text: await t.run(toolEnv($, r, await $.clock.now()), e as unknown as Record<string, unknown>, e.agentId) }] };
       } catch (err) {
         return { deny: `scout ${t.name}: ${(err as Error).message}` };
       }
@@ -302,7 +304,7 @@ export const register: Register = (on) => {
     const feed = await read($, feedAtom);
     const failing = [...r.schedule].filter(([, s]) => s.failures > 0);
     const error = failing.length ? `polling failed: ${failing.map(([repo, s]) => `${repo} (${s.error ?? 'error'})`).join('; ')}` : undefined;
-    const rows = paneRows({ rows: rowsOf(work, r.forges, r.seats, feed), feed, now: Date.now(), height: Math.max(8, e.props.scroll.bodyRows), cols: e.props.bodyColumns, ...(error ? { error } : {}) });
+    const rows = paneRows({ rows: rowsOf(work, r.forges, r.seats, feed), feed, now: await $.clock.now(), height: Math.max(8, e.props.scroll.bodyRows), cols: e.props.bodyColumns, ...(error ? { error } : {}) });
     return drawRows($, e, rows);
   });
 

@@ -3,7 +3,7 @@ import type { Letter, ScoutEvent } from './types.ts';
 export type Timer = { cancel: () => void };
 
 export type MailHost = {
-  now: () => number;
+  now: () => Promise<number>;
   // keeps what still waits, so a reload hands it on
   save: (letters: Letter[]) => Promise<void>;
   // a turn of the main loop's own; false when a hook dropped it, so no turn comes of it
@@ -56,14 +56,15 @@ export class Mailbox {
     for (const l of letters) await this.receive(l.event, l.agent, l.at);
   }
 
-  async receive(event: ScoutEvent, agent: string | undefined, at = this.host.now()): Promise<void> {
+  async receive(event: ScoutEvent, agent: string | undefined, when?: number): Promise<void> {
+    const at = when ?? (await this.host.now());
     if (this.waiting.some((l) => l.event.id === event.id && l.agent === agent)) return;
     this.waiting.push({ event, ...(agent !== undefined ? { agent } : {}), at });
     await this.host.save(this.waiting);
     if (agent === undefined) return this.prompt();
     const status = await this.host.status(agent);
     if (status === undefined || FINISHED.has(status)) return this.flush(agent);
-    this.arm(agent, Math.max(0, at + GRACE_MS - this.host.now()));
+    this.arm(agent, Math.max(0, at + GRACE_MS - (await this.host.now())));
   }
 
   // the text that rides a tool call's result: what waits for the calling loop

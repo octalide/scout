@@ -6,7 +6,7 @@ function harness(status: Record<string, string | undefined>, refuse?: string, dr
   const out = { submitted: [] as string[], sent: [] as [string, string][], orphaned: [] as string[], saved: [] as Letter[][], timers: [] as { ms: number; fn: () => Promise<void> }[] };
   const now = 1_000_000;
   const box = new Mailbox({
-    now: () => now,
+    now: async () => now,
     save: async (l) => void out.saved.push([...l]),
     submit: async (t) => {
       out.submitted.push(t);
