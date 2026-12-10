@@ -1,0 +1,21 @@
+{
+  "name": "scout",
+  "version": "0.0.0",
+  "description": "GitHub awareness for a Claude Code session: the issues its agents work on, their PRs and CI, and repository events delivered as they happen.",
+  "type": "module",
+  "license": "MIT",
+  "private": true,
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.mod.json",
+    "test": "vitest run",
+    "validate": "claude plugin validate ."
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.0",
+    "vitest": "^3.2.0"
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "name": "scout",
+  "owner": { "name": "octalide" },
+  "description": "scout: GitHub awareness for a Claude Code session.",
+  "plugins": [
+    {
+      "name": "scout",
+      "source": "./",
+      "description": "The issues a session's agents work on, their PRs and CI, and repository events delivered as they happen."
+    }
+  ]
+}
