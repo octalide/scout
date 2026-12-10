@@ -1,5 +1,4 @@
-// owner/name, as github spells a repository
-export type RepoName = `${string}/${string}`;
+import type { RepoName } from './types.ts';
 
 // owner/name of a github remote url in any of its spellings
 export function repoOfRemote(url: string): RepoName | undefined {
@@ -10,3 +9,6 @@ export function repoOfRemote(url: string): RepoName | undefined {
 export function isRepoName(v: unknown): v is RepoName {
   return typeof v === 'string' && /^[\w.-]+\/[\w.-]+$/.test(v);
 }
+
+// repo#12, the way scout names an issue or pr everywhere
+export const itemKey = (repo: RepoName, n: number): string => `${repo}#${n}`;
