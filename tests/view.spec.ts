@@ -46,6 +46,7 @@ describe('paneRows', () => {
 
   it('leaves the events out when the queue fills the pane', () => {
     expect(paneRows({ rows, feed: [], now: T0, height: 10, cols: 80 }).map(text).includes('EVENTS')).toBe(false);
+    expect(paneRows({ rows: [], feed: [], now: T0, height: 10, cols: 80, failing: 'polling failed: o/r (x)', unreadable: 'not readable with this token: o/g' }).map(text).slice(0, 3)).toEqual(['polling failed: o/r (x)', 'not readable with this token: o/g', '']);
   });
 
   it('counts the queue on the status line', () => {

@@ -3,6 +3,7 @@
 ## Unreleased
 
 - The work set is now the session's queue, and its timeline: issues and steps in order, each stamped as it starts and finishes. A step finishes on a release or a merge it names, or when marked done. `queue` replaces `track`, and `view` gains `queue` and `next`. The pane reads DONE (the last three), NOW and NEXT above the events. A session from 0.1.0 starts with an empty queue once (#16).
+- Poll failures reach the pane only after three in a row and clear on the next success. A repository the token cannot read (404, or a 403 that is no rate limit) is shown once, dimmed, and asked again hourly instead of every few minutes (#18).
 
 ## 0.1.0
 

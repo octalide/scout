@@ -54,7 +54,7 @@ The pane opens at session start, and `/scout` opens it again. DONE shows the las
 
 ## Polling
 
-A repository is polled when an open entry or its condition names it, it has a subscription, or is the session's own checkout. Each poll makes three conditional requests, which cost no API quota when nothing changed, and reads the full GraphQL snapshot only when one of them moved. Repositories with open entries or CI in flight are polled every 20 seconds, and the rest every 2 minutes.
+A repository is polled when an open entry or its condition names it, it has a subscription, or is the session's own checkout. Each poll makes three conditional requests, which cost no API quota when nothing changed, and reads the full GraphQL snapshot only when one of them moved. Repositories with open entries or CI in flight are polled every 20 seconds, and the rest every 2 minutes. A failing poll backs off up to 10 minutes and reaches the pane after three in a row. A repository the token cannot read is listed dimmed and asked again hourly.
 
 ## Development
 

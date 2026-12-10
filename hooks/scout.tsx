@@ -10,6 +10,7 @@ import { paneRows, type Row, statusText } from '../src/view.ts';
 import { pinnedOf, reconcile, reposOf, rowsOf } from '../src/queue.ts';
 import type { Entry, Forge, Letter, RepoName, ScoutEvent, Subscription } from '../src/types.ts';
 import { endedBy, expired, matches, retiredBy } from '../src/watch.ts';
+import { afterPoll, pollProblems, type Schedule } from '../src/schedule.ts';
 import type { Seat } from '../src/work.ts';
 
 type $ = EngineInterface;
@@ -17,11 +18,6 @@ type $ = EngineInterface;
 const PLUGIN = 'scout';
 const PANE = 'scout';
 const TICK_MS = 5_000;
-// a repository with open entries or something moving is polled this often, any other less
-const ACTIVE_POLL_MS = 20_000;
-const IDLE_POLL_MS = 120_000;
-// a repository that failed waits longer each time, up to this
-const MAX_BACKOFF_MS = 10 * 60_000;
 // a check that has run this long unfinished is told as stalled
 const STALL_MS = 60 * 60_000;
 const FEED_MAX = 200;
@@ -36,8 +32,6 @@ const subsAtom = atom({ plugin: 'scout', key: 'subscriptions' } as const, [] as 
 const lettersAtom = atom({ plugin: 'scout', key: 'letters' } as const, [] as Letter[], { shape: 'letters-1' });
 const stampAtom = atom({ plugin: 'scout', key: 'stamp' } as const, 0);
 const forgeFamily = atom({ plugin: 'scout', key: 'forge' } as const, null as Forge | null, { shape: 'forge-1' });
-
-type Schedule = { nextAt: number; failures: number; error?: string };
 
 // what one load of the module holds in memory: the client, its pollers and where each loop sits. everything that must
 // survive a reload is in state instead
@@ -120,18 +114,16 @@ function pollNow($: $, r: Runtime, repo: RepoName, pinned: number[]): Promise<vo
 async function pollRepo($: $, r: Runtime, repo: RepoName, pinned: number[], now: number): Promise<ScoutEvent[]> {
   let p = r.pollers.get(repo);
   if (!p) r.pollers.set(repo, (p = new RepoPoller(repo, r.gh, STALL_MS)));
-  const s = r.schedule.get(repo) ?? { nextAt: 0, failures: 0 };
   try {
     const out = await p.poll(await forgeOf($, r, repo), now, pinned);
     r.forges.set(repo, out.forge);
     if (out.changed) await update($, memberOf(forgeFamily, { requestId: repo }), () => out.forge);
-    const active = pinned.length > 0 || busy(out.forge);
-    r.schedule.set(repo, { nextAt: now + (active ? ACTIVE_POLL_MS : IDLE_POLL_MS), failures: 0 });
+    r.schedule.set(repo, afterPoll(r.schedule.get(repo), now, { ok: true, active: pinned.length > 0 || busy(out.forge) }));
     return out.events;
-  } catch (e) {
-    const failures = s.failures + 1;
-    r.schedule.set(repo, { nextAt: now + Math.min(MAX_BACKOFF_MS, ACTIVE_POLL_MS * 2 ** failures), failures, error: (e as Error).message });
-    $.ui.log(`scout: ${repo} poll failed (${failures}): ${(e as Error).message}`, { to: 'debug' });
+  } catch (error) {
+    const s = afterPoll(r.schedule.get(repo), now, { ok: false, error });
+    r.schedule.set(repo, s);
+    $.ui.log(`scout: ${repo} poll failed (${s.failures}${s.unreadable ? ', unreadable' : ''}): ${s.error}`, { to: 'debug' });
     return [];
   }
 }
@@ -302,9 +294,8 @@ export const register: Register = (on) => {
     if (!r) return <Text dimColor>scout is starting</Text>;
     const queue = await read($, queueAtom);
     const feed = await read($, feedAtom);
-    const failing = [...r.schedule].filter(([, s]) => s.failures > 0);
-    const error = failing.length ? `polling failed: ${failing.map(([repo, s]) => `${repo} (${s.error ?? 'error'})`).join('; ')}` : undefined;
-    const rows = paneRows({ rows: rowsOf(queue, r.forges, r.seats, feed), feed, now: await $.clock.now(), height: Math.max(8, e.props.scroll.bodyRows), cols: e.props.bodyColumns, ...(error ? { error } : {}) });
+    const problems = pollProblems(r.schedule, reposOf(queue, (await read($, subsAtom)).map((s) => s.repo), r.seats));
+    const rows = paneRows({ rows: rowsOf(queue, r.forges, r.seats, feed), feed, now: await $.clock.now(), height: Math.max(8, e.props.scroll.bodyRows), cols: e.props.bodyColumns, ...problems });
     return drawRows($, e, rows);
   });
 
