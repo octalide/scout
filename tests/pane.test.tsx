@@ -21,14 +21,14 @@ function engine(on: Parameters<TestBody>[1]) {
 test('the pane draws its work and events on every surface', async ($, on) => {
   engine(on);
   on('state.get', (_, e) => {
-    if (e.key === 'work') return { value: { value: { shape: 'work-1', value: [{ repo: 'o/r', number: 7, source: 'track', note: 'design first', addedAt: 0 }] }, version: 1 } };
+    if (e.key === 'queue') return { value: { value: { shape: 'queue-1', value: [{ id: 'q1', issue: { repo: 'o/r', number: 7 }, source: 'queue', note: 'design first', addedAt: 0, startedAt: 0 }] }, version: 1 } };
     if (e.key === 'feed') return { value: { value: { shape: 'feed-1', value: [{ id: 'x', kind: 'release', repo: 'o/r', at: 0, tags: ['published'], text: 'release v1.0.0 published by alice' }] }, version: 1 } };
     return { value: { value: undefined, version: 0 } };
   });
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true });
   for (const surface of ['terminal', 'desktop'] as const) {
     const ui = await $.ui.mount({ ...PANE, surface });
-    expect((await ui.find({ type: 'Text', text: /^WORK/ }))?.text).toMatch(/1 issue/);
+    expect((await ui.find({ type: 'Text', text: /^NOW/ }))?.text).toMatch(/1 under way/);
     expect((await ui.find({ type: 'Text', text: /r#7/ }))?.text).toMatch(/r#7 o\/r#7/);
     expect((await ui.find({ type: 'Text', text: /design first/ }))?.text).toMatch(/no pr · design first/);
     expect((await ui.find({ type: 'Text', text: /release v1/ }))?.text).toMatch(/r release v1.0.0 published by alice/);

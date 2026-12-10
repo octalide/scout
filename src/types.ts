@@ -5,6 +5,8 @@ export type {
   ScoutCheckState as CheckState,
   ScoutCiFilter as CiFilter,
   ScoutCiMemory as CiMemory,
+  ScoutCondition as Condition,
+  ScoutEntry as Entry,
   ScoutEvent as ScoutEvent,
   ScoutForge as Forge,
   ScoutIssue as Issue,
@@ -20,5 +22,4 @@ export type {
   ScoutSubscription as Subscription,
   ScoutUntil as Until,
   ScoutVerdict as Verdict,
-  ScoutWorkItem as WorkItem,
 } from '../types/index.d.ts';

@@ -157,14 +157,24 @@ export type ScoutSubscription = {
   createdAt: number;
 };
 
-// an issue the session is on. branch: found on a branch in the session's or an agent's working directory; track: added
-// by the track tool. it stays until the issue closes or it is untracked
-export type ScoutWorkItem = {
-  repo: ScoutRepo;
-  number: number;
-  source: 'branch' | 'track';
+// what completes a step on its own: a release published in a repository under a matching tag, or a pr merged
+export type ScoutCondition = { kind: 'release'; repo: ScoutRepo; glob: string } | { kind: 'merged'; repo: ScoutRepo; pr: number };
+
+// one entry of the session's queue: an issue, or a step of free text. the queue is the session's timeline: started
+// and done stamp when an entry moved, and an entry neither started nor done waits in order
+export type ScoutEntry = {
+  id: string;
+  issue?: { repo: ScoutRepo; number: number };
+  text?: string;
+  when?: ScoutCondition;
   note?: string;
+  // queue: the queue tool put it there; branch: a loop took up the issue on its branch first
+  source: 'queue' | 'branch';
   addedAt: number;
+  startedAt?: number;
+  doneAt?: number;
+  // what finished it: closed, merged, released, or marked by the queue tool
+  doneBy?: 'closed' | 'merged' | 'released' | 'marked';
 };
 
 export type ScoutEventKind = 'issue' | 'pr' | 'ci' | 'release';
@@ -196,7 +206,7 @@ export type ScoutLetter = { event: ScoutEvent; agent?: string; at: number };
 declare module 'claude-code' {
   interface PluginState {
     scout: {
-      work: Shaped<ScoutWorkItem[]>;
+      queue: Shaped<ScoutEntry[]>;
       subscriptions: Shaped<ScoutSubscription[]>;
       forge: StateFamily<Shaped<ScoutForge | null>>;
       // the latest events seen across the polled repositories, newest last, for the pane
