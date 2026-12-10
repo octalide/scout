@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.3
+
+- The pane lists the session's subscriptions in a WATCHING section between NEXT and EVENTS, one line each: what it watches, the tags and ci it takes, its until, and the agent it delivers to (#28).
+
 ## 0.2.2
 
 - DONE, NOW and NEXT are one aligned table, a line an entry, under one header: issue, title, pr, ci and agent. Failing jobs take one more line. Running jobs and their step move to `view pr`, and the last event stays in EVENTS. The title takes the width left, and the agent column drops on a narrow pane (#26).

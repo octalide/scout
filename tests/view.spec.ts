@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { rowsOf } from '../src/queue.ts';
 import { paneRows, statusText } from '../src/view.ts';
-import type { Entry } from '../src/types.ts';
+import type { Entry, Subscription } from '../src/types.ts';
 import { check, forge, issue, pull, run, T0 } from './fixtures.ts';
 
 const text = (row: { text: string }[]) => row.map((s) => s.text).join('');
@@ -55,6 +55,20 @@ describe('paneRows', () => {
     expect(wide.slice(1, 4)).toEqual(['   issue  title                                         pr          ci     agent', '●  r#7    lexer rewrite                                 #107        2/2    fixer', '     ✗ test-aarch64']);
     const narrow = paneRows({ rows: rs, feed: [], now: T0, height: 8, cols: 40 }).map(text);
     expect(narrow.slice(1, 3)).toEqual(['   issue  title        pr          ci', '●  r#7    lexer rewr…  #107        2/2']);
+  });
+
+  it('lists what the session watches between NEXT and EVENTS', () => {
+    const subs = [
+      { id: 'w1', repo: 'o/r', scope: { kind: 'pr', number: 5 }, ci: 'none', tags: ['merged', 'closed'], bots: false, until: 'closed', createdAt: T0 },
+      { id: 'w2', repo: 'o/r', scope: { kind: 'release' }, ci: 'none', tags: ['published'], bots: false, createdAt: T0 },
+      { id: 'w3', repo: 'o/r', scope: { kind: 'pr', number: 6 }, ci: 'settled', bots: false, until: 'settled', sha: 'abc', agent: 'fixer', createdAt: T0 },
+    ] satisfies Subscription[];
+    const out = paneRows({ rows, feed: [], subs, now: T0, height: 40, cols: 80 }).map(text);
+    const at = out.indexOf('WATCHING  3');
+    expect(out[at - 2]).toMatch(/^2  step   release 0\.2\.0/);
+    expect(out.slice(at + 1, at + 4)).toEqual(['   r pr #5     merged, closed · until closed', '   r releases  published', '   r pr #6     ci settled · until settled  fixer']);
+    expect(out[at + 5]).toBe('EVENTS');
+    expect(paneRows({ rows, feed: [], now: T0, height: 40, cols: 80 }).map(text).some((x) => x.startsWith('WATCHING'))).toBe(false);
   });
 
   it('counts the queue on the status line', () => {
