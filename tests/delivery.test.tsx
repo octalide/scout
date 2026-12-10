@@ -6,7 +6,7 @@ type On = Parameters<TestBody>[1];
 
 // the engine beneath the mod: a checkout of o/r on main, agents as the test lists them, a fake github, and a record of
 // what the mod sends and submits
-function engine(on: On, agents: { id: string; status: string }[]) {
+function engine(on: On, agents: { id: string; status: string; description?: string }[]) {
   const gh = fakeGitHub();
   const out = { sent: [] as { to: unknown; text: string }[], submitted: [] as string[] };
   on('command.register', () => ({ value: { command: 'scout' } }));
@@ -16,14 +16,14 @@ function engine(on: On, agents: { id: string; status: string }[]) {
   on('ui.status', () => ({ value: undefined }));
   on('ui.log', () => ({ value: undefined }));
   on('session.cwd', () => ({ value: '/w' }));
-  on('agent.list', () => ({ value: agents.map((a) => ({ ...a, description: `agent ${a.id}`, type: 'general-purpose', kind: 'local_agent', taskStatus: 'running', label: '', startTime: 0, cwd: `/w/${a.id}` })) as never }));
+  on('agent.list', () => ({ value: agents.map((a) => ({ ...a, description: a.description ?? `agent ${a.id}`, type: 'general-purpose', kind: 'local_agent', taskStatus: 'running', label: '', startTime: 0, cwd: `/w/${a.id}` })) as never }));
   on('process.run', (_, e) => {
     const argv = e.argv.join(' ');
     const stdout = argv === 'gh auth token' ? 't' : argv.endsWith('remote.origin.url') ? 'git@github.com:o/r.git' : argv.endsWith('--abbrev-ref HEAD') ? 'main' : '';
     return { value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } };
   });
   on('http.fetch', async (_, e) => {
-    const res = await gh.http(e.url, { method: e.init?.method ?? 'GET', headers: (e.init?.headers ?? {}) as Record<string, string>, timeoutMs: 1000 });
+    const res = await gh.http(e.url, { method: e.init?.method ?? 'GET', headers: (e.init?.headers ?? {}) as Record<string, string>, ...(typeof e.init?.body === 'string' ? { body: e.init.body } : {}), timeoutMs: 1000 });
     return { value: { ...res, ok: res.status < 300 } };
   });
   on('session.send', (_, e) => {
@@ -90,4 +90,25 @@ test('a verdict for an agent still running rides its next tool call, and no mess
   expect(JSON.stringify(r)).toMatch(/ci settled failure: pr #101/);
   await clock.advance(120_000);
   expect(out.sent).toEqual([]);
+});
+
+test('an agent named for an issue leads its row with it, and one named for a pr does not', async ($, on) => {
+  const { world } = engine(on, [{ id: 'A', status: 'running', description: 'fix o/r#7' }, { id: 'B', status: 'running', description: 'ci on #101' }]);
+  const labels = new Map<string, string>();
+  on('ui.render', (_, e) => {
+    const p = e.props as { id: string; label: string };
+    labels.set(p.id, p.label);
+    return { type: 'engine', ref: 0 } as never;
+  });
+  const clock = mock.clock(on, { now: T0 });
+  world.issues = [{ number: 7, title: 'parser' }];
+  world.pulls = [{ number: 101, title: 'fix', checks: [] }];
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true });
+  await clock.settle();
+  await clock.advance(30_000);
+  const row = (id: string) => ({ component: 'AgentRow', props: { id, description: '', status: 'running', type: 'general-purpose', kind: 'local_agent', taskStatus: 'running', label: 'reading files', startTime: 0, cwd: '/w/a', rowIds: ['A', 'B'], isHidden: false } }) as never;
+  await $.ui.render(row('A'));
+  await $.ui.render(row('B'));
+  expect(labels.get('A')).toBe('o/r#7 parser · reading files');
+  expect(labels.get('B')).toBe('reading files');
 });

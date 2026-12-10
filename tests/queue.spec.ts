@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DONE_KEPT, findEntry, parseCondition, parseIssue, place, reconcile, reposOf, rowsOf, stateOf } from '../src/queue.ts';
+import { DONE_KEPT, findEntry, parseCondition, pinnedOf, parseIssue, place, reconcile, reposOf, rowsOf, stateOf } from '../src/queue.ts';
 import { issuesTag } from '../src/format.ts';
 import { issueOfBranch as fromWork, refsIn, type Seat, seatIssues } from '../src/work.ts';
 import type { Entry, Forge } from '../src/types.ts';
@@ -32,9 +32,19 @@ describe('attribution', () => {
   });
 
   it("takes a seat's issues from its branch, and an agent's from its name and description", () => {
-    expect(seatIssues(seat('feat/5', { ...agent('a'), name: 'o/x#9' } as never))).toEqual([{ repo: 'o/r', number: 5 }, { repo: 'o/x', number: 9 }]);
-    expect(seatIssues(seat('main', { ...agent('a'), description: 'review #2 and #3' } as never))).toEqual([{ repo: 'o/r', number: 2 }, { repo: 'o/r', number: 3 }]);
-    expect(seatIssues(seat('main', { ...main, description: 'main #4' }))).toEqual([]);
+    const all = () => true;
+    expect(seatIssues(seat('feat/5', { ...agent('a'), name: 'o/x#9' } as never), all)).toEqual([{ repo: 'o/r', number: 5 }, { repo: 'o/x', number: 9 }]);
+    expect(seatIssues(seat('main', { ...agent('a'), description: 'review #2 and #3' } as never), all)).toEqual([{ repo: 'o/r', number: 2 }, { repo: 'o/r', number: 3 }]);
+    expect(seatIssues(seat('main', { ...agent('a'), description: 'review #2 and #3' } as never), (r) => r.number === 3)).toEqual([{ repo: 'o/r', number: 3 }]);
+    expect(seatIssues(seat('main', { ...main, description: 'main #4' }), all)).toEqual([]);
+  });
+
+  it('adds nothing for a pr number or a number the forge does not know, and polls them to find out', () => {
+    const f = forge({ issues: [issue(2)], pulls: [pull(21)] });
+    const named = seat('main', { ...agent('a'), description: 'fix ci on #21, see #99 and o/x#4' } as never);
+    expect(reconcile([], [named], forges(f), T0)).toEqual([]);
+    expect(pinnedOf([], [named], 'o/r')).toEqual([21, 99]);
+    expect(reposOf([], [], [named])).toEqual(['o/r', 'o/x']);
   });
 
   it('starts or adds the issues an agent was named for, whatever its branch', () => {

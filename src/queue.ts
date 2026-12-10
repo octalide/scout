@@ -2,7 +2,7 @@ import { isDone, isPassing, verdictOf } from './checks.ts';
 import { isRepoName } from './repo.ts';
 import type { Check, Condition, Entry, Forge, Issue, Job, Pull, RepoName, ScoutEvent, Verdict } from './types.ts';
 import { globMatch } from './watch.ts';
-import { isLive, type Loop, pullFor, type Seat, seatIssues } from './work.ts';
+import { isLive, issueOfBranch, type Loop, namedRefs, pullFor, type Seat, seatIssues } from './work.ts';
 
 // done entries kept for the conversation, the oldest dropped past this
 export const DONE_KEPT = 200;
@@ -91,6 +91,9 @@ export function trim(queue: readonly Entry[]): Entry[] {
 
 const issueIn = (forges: ReadonlyMap<RepoName, Forge>, i: { repo: RepoName; number: number }): Issue | undefined => forges.get(i.repo)?.issues.find((x) => x.number === i.number);
 
+// whether the forge knows a reference as an issue, so a pr number or a stray one in an agent's name adds nothing
+export const knownIssue = (forges: ReadonlyMap<RepoName, Forge>) => (i: { repo: RepoName; number: number }): boolean => issueIn(forges, i) !== undefined;
+
 // what the forge says finished an open entry, and when
 function finished(e: Entry, forges: ReadonlyMap<RepoName, Forge>): Pick<Entry, 'doneAt' | 'doneBy'> | undefined {
   if (e.issue) {
@@ -120,7 +123,7 @@ export function reconcile(queue: readonly Entry[], seats: readonly Seat[], forge
   });
   for (const s of seats) {
     if (!isLive(s.loop)) continue;
-    for (const at of seatIssues(s)) {
+    for (const at of seatIssues(s, knownIssue(forges))) {
       const held = out.find((e) => e.issue?.repo === at.repo && e.issue.number === at.number);
       if (held) {
         if (stateOf(held) === 'queued') out = out.map((e) => (e === held ? { ...e, startedAt: now } : e));
@@ -166,9 +169,10 @@ export function rowOf(entry: Entry, forges: ReadonlyMap<RepoName, Forge>, seats:
   const runs = new Set(checks.map((c) => c.run).filter((r): r is number => r !== undefined));
   const jobs = (f?.runs ?? []).filter((r) => runs.has(r.id)).flatMap((r) => r.jobs ?? []).filter((j) => !isDone(j.state) || !isPassing(j.state));
   const i = entry.issue;
-  const on = !i ? [] : seats.filter((s) => isLive(s.loop) && (seatIssues(s).some((x) => x.repo === i.repo && x.number === i.number) || (s.repo === i.repo && s.branch !== undefined && s.branch === pull?.head)));
+  const on = !i ? [] : seats.filter((s) => isLive(s.loop) && (seatIssues(s, knownIssue(forges)).some((x) => x.repo === i.repo && x.number === i.number) || (s.repo === i.repo && s.branch !== undefined && s.branch === pull?.head)));
   const last = [...feed].reverse().find((e) => eventFor(entry, pull, e));
-  const branch = pull?.head ?? on.find((s) => s.branch)?.branch;
+  // a named agent's branch may be any; only one that names the issue is its branch
+  const branch = pull?.head ?? on.find((s) => s.branch !== undefined && n !== undefined && issueOfBranch(s.branch) === n)?.branch;
   return {
     entry,
     state: stateOf(entry),
@@ -188,7 +192,8 @@ export function rowsOf(queue: readonly Entry[], forges: ReadonlyMap<RepoName, Fo
   return queue.map((e) => rowOf(e, forges, seats, feed));
 }
 
-// the repositories worth polling: those of open entries and their conditions, the subscriptions and the live loops
+// the repositories worth polling: those of open entries and their conditions, the subscriptions, the live loops and
+// the issues their agents are named for
 export function reposOf(queue: readonly Entry[], subscribed: readonly RepoName[], seats: readonly Seat[]): RepoName[] {
   const out = new Set<RepoName>();
   for (const e of queue) {
@@ -197,11 +202,18 @@ export function reposOf(queue: readonly Entry[], subscribed: readonly RepoName[]
     if (e.when) out.add(e.when.repo);
   }
   for (const r of subscribed) out.add(r);
-  for (const s of seats) if (s.repo && isLive(s.loop)) out.add(s.repo);
+  for (const s of seats) {
+    if (!isLive(s.loop)) continue;
+    if (s.repo) out.add(s.repo);
+    for (const r of namedRefs(s)) out.add(r.repo);
+  }
   return [...out].sort();
 }
 
-// issue numbers per repository whose state matters: every open entry's issue, read by number when the snapshot misses it
-export function pinnedOf(queue: readonly Entry[], repo: RepoName): number[] {
-  return queue.filter((e) => stateOf(e) !== 'done' && e.issue?.repo === repo).map((e) => e.issue!.number);
+// issue numbers per repository whose state matters, read by number when the snapshot misses them: every open entry's
+// issue, and those live agents are named for, so a name resolves to an issue or to nothing
+export function pinnedOf(queue: readonly Entry[], seats: readonly Seat[], repo: RepoName): number[] {
+  const out = new Set(queue.filter((e) => stateOf(e) !== 'done' && e.issue?.repo === repo).map((e) => e.issue!.number));
+  for (const s of seats) if (isLive(s.loop)) for (const r of namedRefs(s)) if (r.repo === repo) out.add(r.number);
+  return [...out].sort((a, b) => a - b);
 }

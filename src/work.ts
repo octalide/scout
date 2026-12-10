@@ -42,12 +42,18 @@ export function refsIn(text: string, repo: RepoName | undefined): { repo: RepoNa
   return out;
 }
 
-// the issues a seat works on: the one its branch names, and any an agent's name or description names. naming is the
-// spawning loop's choice; an agent named for no issue is attributed by its branch alone
-export function seatIssues(s: Seat): { repo: RepoName; number: number }[] {
+type Ref = { repo: RepoName; number: number };
+
+// the issues an agent's name or description names, as yet unchecked: some may be prs or numbers that never were
+export function namedRefs(s: Seat): Ref[] {
+  return s.loop.id === undefined ? [] : refsIn(`${s.loop.name ?? ''} ${s.loop.description}`, s.repo);
+}
+
+// the issues a seat works on: the one its branch names, and those its agent's name or description names that the
+// forge knows as issues. naming is the spawning loop's choice; an agent named for no issue is attributed by its branch
+export function seatIssues(s: Seat, isIssue: (r: Ref) => boolean): Ref[] {
   const n = s.repo && s.branch ? issueOfBranch(s.branch) : undefined;
-  const out = n !== undefined && s.repo ? [{ repo: s.repo, number: n }] : [];
-  if (s.loop.id === undefined) return out;
-  for (const r of refsIn(`${s.loop.name ?? ''} ${s.loop.description}`, s.repo)) if (!out.some((x) => x.repo === r.repo && x.number === r.number)) out.push(r);
+  const out: Ref[] = n !== undefined && s.repo ? [{ repo: s.repo, number: n }] : [];
+  for (const r of namedRefs(s)) if (isIssue(r) && !out.some((x) => x.repo === r.repo && x.number === r.number)) out.push(r);
   return out;
 }

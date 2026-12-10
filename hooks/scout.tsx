@@ -7,7 +7,7 @@ import { repoOfRemote } from '../src/repo.ts';
 import { describeScope } from '../src/scope.ts';
 import { TOOLS, type ToolEnv } from '../src/tools.ts';
 import { paneRows, type Row, statusText } from '../src/view.ts';
-import { pinnedOf, reconcile, reposOf, rowsOf } from '../src/queue.ts';
+import { knownIssue, pinnedOf, reconcile, reposOf, rowsOf } from '../src/queue.ts';
 import type { Entry, Forge, Letter, RepoName, ScoutEvent, Subscription } from '../src/types.ts';
 import { endedBy, expired, matches, retiredBy } from '../src/watch.ts';
 import { afterPoll, pollProblems, type Schedule } from '../src/schedule.ts';
@@ -171,7 +171,7 @@ async function tick($: $, r: Runtime): Promise<void> {
       await forgeOf($, r, repo);
       if ((r.schedule.get(repo)?.nextAt ?? 0) > now) continue;
       polled = true;
-      await pollNow($, r, repo, pinnedOf(queue, repo));
+      await pollNow($, r, repo, pinnedOf(queue, r.seats, repo));
     }
     const events = r.pending.splice(0);
     const left = await deliver(r, events, subs, now);
@@ -199,7 +199,7 @@ function toolEnv($: $, r: Runtime, now: number): ToolEnv {
     setSubscriptions: async (change) => void (await update($, subsAtom, change, { lasts: 'transcript' })),
     forge: async (repo, fresh = false) => {
       if (fresh || !(await forgeOf($, r, repo))) {
-        await pollNow($, r, repo, pinnedOf(await read($, queueAtom), repo));
+        await pollNow($, r, repo, pinnedOf(await read($, queueAtom), r.seats, repo));
       }
       const f = r.forges.get(repo);
       if (!f) throw new Error(`${repo} could not be read: ${r.schedule.get(repo)?.error ?? 'unknown error'}`);
@@ -291,7 +291,7 @@ export const register: Register = (on) => {
   // an agent's row in the agent list leads with the issues it works on, by its branch or as it was named
   on('ui.render', { component: 'AgentRow' }, ($, e, next) => {
     const seat = rt?.seats.find((s) => s.loop.id === e.props.id);
-    const issues = seat ? seatIssues(seat) : [];
+    const issues = seat && rt ? seatIssues(seat, knownIssue(rt.forges)) : [];
     if (!rt || !issues.length) return next(e);
     const tag = issuesTag(issues, rt.forges);
     return next({ ...e, props: { ...e.props, label: e.props.label.startsWith(tag) ? e.props.label : `${tag} · ${e.props.label}` } });

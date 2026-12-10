@@ -19,6 +19,21 @@ export function fakeGitHub() {
   const http: Http = async (url, init) => {
     world.requests++;
     const path = url.replace('https://api.github.com/', '');
+    const query = path === 'graphql' ? ((JSON.parse(init.body ?? '{}') as { query?: string }).query ?? '') : '';
+    const asked = [...query.matchAll(/i(\d+):issue\(/g)].map((m) => Number(m[1]));
+    if (asked.length && query.includes('closedByPullRequestsReferences')) {
+      const repository = Object.fromEntries(asked.map((n) => [`i${n}`, world.issues.some((x) => x.number === n) ? { closedByPullRequestsReferences: { nodes: [] } } : null]));
+      return { status: 200, headers: {} as Record<string, string>, text: JSON.stringify({ data: { repository } }) };
+    }
+    if (asked.length) {
+      const repository: Record<string, unknown> = {};
+      for (const n of asked) {
+        const i = world.issues.find((x) => x.number === n);
+        repository[`i${n}`] = i ? { number: n, title: i.title, url: `u/${n}`, createdAt: iso(T0), updatedAt: iso(T0), author, labels: { nodes: [] }, assignees: { nodes: [] }, comments: { totalCount: 0, nodes: [] }, state: 'OPEN', closedAt: null, stateReason: null } : null;
+        repository[`p${n}`] = world.pulls.some((x) => x.number === n) ? { number: n } : null;
+      }
+      return { status: 200, headers: {} as Record<string, string>, text: JSON.stringify({ data: { repository } }) };
+    }
     if (path === 'graphql') {
       world.snapshots++;
       const repository = {
