@@ -304,8 +304,9 @@ export const register: Register = (on) => {
     if (!r) return <Text dimColor>scout is starting</Text>;
     const queue = await read($, queueAtom);
     const feed = await read($, feedAtom);
-    const problems = pollProblems(r.schedule, reposOf(queue, (await read($, subsAtom)).map((s) => s.repo), r.seats));
-    const rows = paneRows({ rows: rowsOf(queue, r.forges, r.seats, feed), feed, now: await $.clock.now(), height: Math.max(8, e.props.scroll.bodyRows), cols: e.props.bodyColumns, ...problems });
+    const subs = await read($, subsAtom);
+    const problems = pollProblems(r.schedule, reposOf(queue, subs.map((s) => s.repo), r.seats));
+    const rows = paneRows({ rows: rowsOf(queue, r.forges, r.seats, feed), feed, subs, now: await $.clock.now(), height: Math.max(8, e.props.scroll.bodyRows), cols: e.props.bodyColumns, ...problems });
     return drawRows($, e, rows);
   });
 

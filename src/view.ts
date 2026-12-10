@@ -1,6 +1,7 @@
 import { isDone } from './checks.ts';
 import { ago, loopName } from './format.ts';
-import type { RepoName, ScoutEvent, Verdict } from './types.ts';
+import { describeScope } from './scope.ts';
+import type { RepoName, ScoutEvent, Subscription, Verdict } from './types.ts';
 import { conditionText, type EntryRow } from './queue.ts';
 
 // one run of text in a row, as the pane draws it
@@ -120,6 +121,17 @@ function doneRow(row: EntryRow, owners: number, now: number, l: Layout): Row {
   return tableRow(l, { text: '✓', color: e.doneBy === 'released' ? 'green' : 'magenta' }, { text: nameOf(row, owners), dim: true }, title, { text: row.pull ? prText(row) : '', dim: true }, { text: '' }, { text: '' });
 }
 
+// a subscription: what it watches, the tags and ci it takes and until when, and the agent it delivers to
+function watchRows(subs: readonly Subscription[], owners: number): Row[] {
+  const scopes = subs.map((w) => describeScope({ scope: w.scope, repo: repoLabel(w.repo, owners) as RepoName }));
+  const width = Math.max(...scopes.map((x) => x.length));
+  return subs.map((w, k) => {
+    const until = w.until === undefined ? '' : typeof w.until === 'string' ? `until ${w.until}` : `until ${w.until.at}`;
+    const takes = [w.tags?.join(', ') ?? '', w.ci === 'none' ? '' : `ci ${w.ci}`, until].filter(Boolean).join(' · ');
+    return [{ text: '   ' }, { text: (scopes[k] ?? '').padEnd(width) }, ...(takes ? [{ text: `  ${takes}`, dim: true }] : []), ...(w.agent ? [{ text: `  ${w.agent}`, color: 'cyan' }] : [])];
+  });
+}
+
 function eventRow(e: ScoutEvent, owners: number, now: number): Row {
   const failed = e.tags.includes('failure') || e.tags.includes('stalled');
   const good = e.tags.includes('success') || e.tags.includes('merged') || e.tags.includes('published');
@@ -130,7 +142,7 @@ function eventRow(e: ScoutEvent, owners: number, now: number): Row {
   ];
 }
 
-export type PaneInput = { rows: readonly EntryRow[]; feed: readonly ScoutEvent[]; now: number; height: number; cols: number; failing?: string; unreadable?: string };
+export type PaneInput = { rows: readonly EntryRow[]; feed: readonly ScoutEvent[]; subs?: readonly Subscription[]; now: number; height: number; cols: number; failing?: string; unreadable?: string };
 
 // finished entries shown in the pane; the rest stay in view queue
 export const DONE_SHOWN = 3;
@@ -142,7 +154,7 @@ const heading = (name: string, extra: Row = []): Row => [{ text: name, bold: tru
 // the pane, top to bottom as a timeline: the last few finished entries, what is under way, what waits, then as many
 // of the latest events as fit
 export function paneRows(p: PaneInput): Row[] {
-  const owners = new Set([...p.rows.flatMap((r) => (r.entry.issue ? [r.entry.issue.repo] : r.entry.when ? [r.entry.when.repo] : [])), ...p.feed.map((e) => e.repo)].map((r) => r.split('/')[0])).size;
+  const owners = new Set([...p.rows.flatMap((r) => (r.entry.issue ? [r.entry.issue.repo] : r.entry.when ? [r.entry.when.repo] : [])), ...p.feed.map((e) => e.repo), ...(p.subs ?? []).map((w) => w.repo)].map((r) => r.split('/')[0])).size;
   const done = p.rows.filter((r) => r.state === 'done').sort((a, b) => (a.entry.doneAt ?? 0) - (b.entry.doneAt ?? 0));
   const active = p.rows.filter((r) => r.state === 'active');
   const queued = p.rows.filter((r) => r.state === 'queued');
@@ -175,6 +187,7 @@ export function paneRows(p: PaneInput): Row[] {
     queued.slice(0, NEXT_SHOWN).forEach((r, k) => out.push(queuedRow(r, k, owners, l)));
     if (queued.length > NEXT_SHOWN) out.push([{ text: `   +${queued.length - NEXT_SHOWN} more in view queue`, dim: true }]);
   }
+  if (p.subs?.length) out.push([], heading('WATCHING', [{ text: `  ${p.subs.length}`, dim: true }]), ...watchRows(p.subs, owners));
   const room = p.height - out.length - 2;
   if (room > 0) {
     out.push([], heading('EVENTS'));
