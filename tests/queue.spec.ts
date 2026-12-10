@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { DONE_KEPT, findEntry, parseCondition, parseIssue, place, reconcile, reposOf, rowsOf, stateOf } from '../src/queue.ts';
-import { issueOfBranch as fromWork, type Seat } from '../src/work.ts';
+import { issuesTag } from '../src/format.ts';
+import { issueOfBranch as fromWork, refsIn, type Seat, seatIssues } from '../src/work.ts';
 import type { Entry, Forge } from '../src/types.ts';
 import { check, forge, issue, iso, pull, release, run, T0 } from './fixtures.ts';
 
@@ -24,6 +25,29 @@ describe('parsing', () => {
   });
 });
 
+describe('attribution', () => {
+  it('reads issue references from text, bare ones in the repository given', () => {
+    expect(refsIn('fix #12 then octalide/scout#3, not a/b/c#4 or x#5', 'o/r')).toEqual([{ repo: 'o/r', number: 12 }, { repo: 'octalide/scout', number: 3 }]);
+    expect(refsIn('#7', undefined)).toEqual([]);
+  });
+
+  it("takes a seat's issues from its branch, and an agent's from its name and description", () => {
+    expect(seatIssues(seat('feat/5', { ...agent('a'), name: 'o/x#9' } as never))).toEqual([{ repo: 'o/r', number: 5 }, { repo: 'o/x', number: 9 }]);
+    expect(seatIssues(seat('main', { ...agent('a'), description: 'review #2 and #3' } as never))).toEqual([{ repo: 'o/r', number: 2 }, { repo: 'o/r', number: 3 }]);
+    expect(seatIssues(seat('main', { ...main, description: 'main #4' }))).toEqual([]);
+  });
+
+  it('starts or adds the issues an agent was named for, whatever its branch', () => {
+    const f = forge({ issues: [issue(2), issue(3, { title: 'a rather long title that runs on past the width given' })] });
+    const out = reconcile([entry('q1', { issue: { repo: 'o/r', number: 2 } })], [seat('main', { ...agent('a'), name: 'o/r#2 o/r#3' } as never)], forges(f), T0);
+    expect(out.map((e) => [e.issue?.number, stateOf(e), e.source])).toEqual([[2, 'active', 'queue'], [3, 'active', 'loop']]);
+    const [row] = rowsOf(out, forges(f), [seat('main', { ...agent('a'), name: 'o/r#2' } as never)], []);
+    expect(row?.loops.map((l) => l.id)).toEqual(['a']);
+    expect(issuesTag([{ repo: 'o/r', number: 3 }], forges(f), 20)).toBe('o/r#3 a rather long title…');
+    expect(issuesTag([{ repo: 'o/r', number: 2 }, { repo: 'o/r', number: 3 }], forges(f))).toBe('o/r#2, o/r#3');
+  });
+});
+
 describe('place', () => {
   const q = [entry('q1', { doneAt: T0 }), entry('q2', { startedAt: T0 }), entry('q3'), entry('q4')];
   it('puts entries at the end, at the top of what waits, or beside another', () => {
@@ -42,7 +66,7 @@ describe('reconcile', () => {
     const out = reconcile(q, [seat('feat/5'), seat('feat/1', agent('a')), seat('fix/3'), seat('feat/4', agent('c', 'completed'))], forges(f), T0 + 1000);
     expect(out.map((e) => [e.id, e.issue?.number, stateOf(e), e.source])).toEqual([
       ['q1', 5, 'active', 'queue'],
-      ['q2', 1, 'active', 'branch'],
+      ['q2', 1, 'active', 'loop'],
     ]);
   });
 

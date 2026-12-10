@@ -11,7 +11,8 @@ import { pinnedOf, reconcile, reposOf, rowsOf } from '../src/queue.ts';
 import type { Entry, Forge, Letter, RepoName, ScoutEvent, Subscription } from '../src/types.ts';
 import { endedBy, expired, matches, retiredBy } from '../src/watch.ts';
 import { afterPoll, pollProblems, type Schedule } from '../src/schedule.ts';
-import type { Seat } from '../src/work.ts';
+import { issuesTag } from '../src/format.ts';
+import { type Seat, seatIssues } from '../src/work.ts';
 
 type $ = EngineInterface;
 
@@ -286,6 +287,15 @@ export const register: Register = (on) => {
       }
     }).catch(() => ({ deny: 'scout failed inside its tool hook' }));
   }
+
+  // an agent's row in the agent list leads with the issues it works on, by its branch or as it was named
+  on('ui.render', { component: 'AgentRow' }, ($, e, next) => {
+    const seat = rt?.seats.find((s) => s.loop.id === e.props.id);
+    const issues = seat ? seatIssues(seat) : [];
+    if (!rt || !issues.length) return next(e);
+    const tag = issuesTag(issues, rt.forges);
+    return next({ ...e, props: { ...e.props, label: e.props.label.startsWith(tag) ? e.props.label : `${tag} · ${e.props.label}` } });
+  });
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Text } = $.ui.resolve(e);

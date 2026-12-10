@@ -1,6 +1,6 @@
 import { isDone, isPassing, verdictOf } from './checks.ts';
 import { describeScope } from './scope.ts';
-import type { Check, Issue, Job, Pull, Run, ScoutEvent, Subscription } from './types.ts';
+import type { Check, Forge, Issue, Job, Pull, RepoName, Run, ScoutEvent, Subscription } from './types.ts';
 import { conditionText, type EntryRow, entryName } from './queue.ts';
 import type { Loop } from './work.ts';
 
@@ -34,6 +34,14 @@ export function jobLine(j: Job): string {
 
 export function loopName(l: Loop): string {
   return l.id === undefined ? 'main' : (l.name ?? l.description);
+}
+
+// the issues a loop works on, as its row in the agent list says them: one with its title, several by reference
+export function issuesTag(issues: readonly { repo: RepoName; number: number }[], forges: ReadonlyMap<RepoName, Forge>, width = 48): string {
+  const refs = issues.map((i) => `${i.repo}#${i.number}`);
+  if (refs.length !== 1) return refs.join(', ');
+  const title = forges.get(issues[0]!.repo)?.issues.find((x) => x.number === issues[0]!.number)?.title;
+  return title ? `${refs[0]} ${title.length > width ? `${title.slice(0, width - 1)}…` : title}` : refs[0]!;
 }
 
 const clock = (ms: number) => new Date(ms).toISOString().slice(11, 16);

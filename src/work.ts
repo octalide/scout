@@ -1,3 +1,4 @@
+import { isRepoName } from './repo.ts';
 import type { Pull, RepoName } from './types.ts';
 
 // the branch conventions an issue's work goes on: feat/12, fix/12, or any prefix ending in the number
@@ -28,8 +29,25 @@ const LIVE: ReadonlySet<string> = new Set(['pending', 'running', 'waiting', 'idl
 
 export const isLive = (l: Loop): boolean => l.id === undefined || LIVE.has(l.status);
 
-// the issue a seat is on, when its branch names one
-export function seatIssue(s: Seat): { repo: RepoName; number: number } | undefined {
+const REF = /(?:^|[^\w./-])(?:([\w.-]+\/[\w.-]+))?#(\d+)\b/g;
+
+// the issues a text names: owner/repo#12, or #12 in the repository given
+export function refsIn(text: string, repo: RepoName | undefined): { repo: RepoName; number: number }[] {
+  const out: { repo: RepoName; number: number }[] = [];
+  for (const m of text.matchAll(REF)) {
+    const r = (m[1] ?? repo) as RepoName | undefined;
+    const n = Number(m[2]);
+    if (r && isRepoName(r) && n > 0 && !out.some((x) => x.repo === r && x.number === n)) out.push({ repo: r, number: n });
+  }
+  return out;
+}
+
+// the issues a seat works on: the one its branch names, and any an agent's name or description names. naming is the
+// spawning loop's choice; an agent named for no issue is attributed by its branch alone
+export function seatIssues(s: Seat): { repo: RepoName; number: number }[] {
   const n = s.repo && s.branch ? issueOfBranch(s.branch) : undefined;
-  return n !== undefined && s.repo ? { repo: s.repo, number: n } : undefined;
+  const out = n !== undefined && s.repo ? [{ repo: s.repo, number: n }] : [];
+  if (s.loop.id === undefined) return out;
+  for (const r of refsIn(`${s.loop.name ?? ''} ${s.loop.description}`, s.repo)) if (!out.some((x) => x.repo === r.repo && x.number === r.number)) out.push(r);
+  return out;
 }

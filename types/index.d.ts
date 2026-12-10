@@ -168,8 +168,8 @@ export type ScoutEntry = {
   text?: string;
   when?: ScoutCondition;
   note?: string;
-  // queue: the queue tool put it there; branch: a loop took up the issue on its branch first
-  source: 'queue' | 'branch';
+  // queue: the queue tool put it there; loop: a loop took up the issue first, on its branch or named for it
+  source: 'queue' | 'loop';
   addedAt: number;
   startedAt?: number;
   doneAt?: number;

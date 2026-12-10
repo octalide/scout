@@ -2,7 +2,7 @@ import { isDone, isPassing, verdictOf } from './checks.ts';
 import { isRepoName } from './repo.ts';
 import type { Check, Condition, Entry, Forge, Issue, Job, Pull, RepoName, ScoutEvent, Verdict } from './types.ts';
 import { globMatch } from './watch.ts';
-import { branchFor, isLive, type Loop, pullFor, type Seat, seatIssue } from './work.ts';
+import { isLive, type Loop, pullFor, type Seat, seatIssues } from './work.ts';
 
 // done entries kept for the conversation, the oldest dropped past this
 export const DONE_KEPT = 200;
@@ -109,8 +109,8 @@ function finished(e: Entry, forges: ReadonlyMap<RepoName, Forge>): Pick<Entry, '
   return undefined;
 }
 
-// the queue after a look at where the loops sit and what the forge says. a live loop on an issue's branch starts its
-// entry, or adds one started when the queue lacks it (unless the issue already closed); the forge finishes entries
+// the queue after a look at where the loops sit and what the forge says. a live loop on an issue's branch, or an agent
+// named for the issue, starts its entry, or adds one started when the queue lacks it (unless the issue already closed); the forge finishes entries
 // whose issue closed or whose condition held
 export function reconcile(queue: readonly Entry[], seats: readonly Seat[], forges: ReadonlyMap<RepoName, Forge>, now: number): Entry[] {
   let out = queue.map((e) => {
@@ -120,15 +120,15 @@ export function reconcile(queue: readonly Entry[], seats: readonly Seat[], forge
   });
   for (const s of seats) {
     if (!isLive(s.loop)) continue;
-    const at = seatIssue(s);
-    if (!at) continue;
-    const held = out.find((e) => e.issue?.repo === at.repo && e.issue.number === at.number);
-    if (held) {
-      if (stateOf(held) === 'queued') out = out.map((e) => (e === held ? { ...e, startedAt: now } : e));
-      continue;
+    for (const at of seatIssues(s)) {
+      const held = out.find((e) => e.issue?.repo === at.repo && e.issue.number === at.number);
+      if (held) {
+        if (stateOf(held) === 'queued') out = out.map((e) => (e === held ? { ...e, startedAt: now } : e));
+        continue;
+      }
+      if (issueIn(forges, at)?.state === 'closed') continue;
+      out.push({ id: nextId(out), issue: at, source: 'loop', addedAt: now, startedAt: now });
     }
-    if (issueIn(forges, at)?.state === 'closed') continue;
-    out.push({ id: nextId(out), issue: at, source: 'branch', addedAt: now, startedAt: now });
   }
   return trim(out);
 }
@@ -165,7 +165,8 @@ export function rowOf(entry: Entry, forges: ReadonlyMap<RepoName, Forge>, seats:
   const checks = pull?.state === 'open' ? pull.checks : [];
   const runs = new Set(checks.map((c) => c.run).filter((r): r is number => r !== undefined));
   const jobs = (f?.runs ?? []).filter((r) => runs.has(r.id)).flatMap((r) => r.jobs ?? []).filter((j) => !isDone(j.state) || !isPassing(j.state));
-  const on = n === undefined ? [] : seats.filter((s) => isLive(s.loop) && s.repo === entry.issue!.repo && s.branch !== undefined && (branchFor(n, s.branch) || s.branch === pull?.head));
+  const i = entry.issue;
+  const on = !i ? [] : seats.filter((s) => isLive(s.loop) && (seatIssues(s).some((x) => x.repo === i.repo && x.number === i.number) || (s.repo === i.repo && s.branch !== undefined && s.branch === pull?.head)));
   const last = [...feed].reverse().find((e) => eventFor(entry, pull, e));
   const branch = pull?.head ?? on.find((s) => s.branch)?.branch;
   return {

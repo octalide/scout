@@ -16,7 +16,7 @@ describe('paneRows', () => {
   const done = Array.from({ length: 5 }, (_, k) => entry(`d${k}`, { text: `step ${k}`, doneAt: T0 - (5 - k) * 60_000, doneBy: 'marked' }));
   const queue = [
     ...done,
-    entry('q1', { issue: { repo: 'o/r', number: 1 }, startedAt: T0, source: 'branch' }),
+    entry('q1', { issue: { repo: 'o/r', number: 1 }, startedAt: T0, source: 'loop' }),
     entry('q2', { issue: { repo: 'o/r', number: 2 }, note: 'later' }),
     entry('q3', { text: 'release 0.2.0', when: { kind: 'release', repo: 'o/r', glob: 'v0.2.*' } }),
   ];
