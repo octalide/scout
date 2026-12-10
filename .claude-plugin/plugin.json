@@ -1,6 +1,6 @@
 {
   "name": "scout",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "GitHub awareness for a Claude Code session: the issues its agents work on, their PRs and CI, and repository events delivered as they happen.",
   "author": { "name": "octalide" },
   "license": "MIT",
