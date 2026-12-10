@@ -26,18 +26,17 @@ describe('paneRows', () => {
     const out = paneRows({ rows, feed: [{ id: 'e', kind: 'issue', repo: 'o/r', at: T0, tags: ['opened'], text: 'issue #3 opened' }], now: T0 + 60_000, height: 40, cols: 80 }).map(text);
     expect(out).toEqual([
       'DONE  5, last 3',
-      ' ✓  4m step 2',
-      ' ✓  3m step 3',
-      ' ✓  2m step 4',
+      '   issue  title                                         pr          ci     agent',
+      '✓  step   step 2                                    4m',
+      '✓  step   step 3                                    3m',
+      '✓  step   step 4                                    2m',
       '',
       'NOW  1 under way · 1 ci running',
-      '◐ r#1 parser',
-      '   feat/1 · pr #101 draft · ci 1/2 · fixer',
-      '   ▸ test cargo test',
+      '◐  r#1    parser                                        #101 dft    1/2    fixer',
       '',
       'NEXT  2',
-      ' 1 r#2 docs · later',
-      ' 2 release 0.2.0 · on release o/r v0.2.*',
+      '1  r#2    docs · later',
+      '2  step   release 0.2.0                                 on v0.2.*',
       '',
       'EVENTS',
       ' 1m r issue #3 opened',
@@ -47,6 +46,15 @@ describe('paneRows', () => {
   it('leaves the events out when the queue fills the pane', () => {
     expect(paneRows({ rows, feed: [], now: T0, height: 10, cols: 80 }).map(text).includes('EVENTS')).toBe(false);
     expect(paneRows({ rows: [], feed: [], now: T0, height: 10, cols: 80, failing: 'polling failed: o/r (x)', unreadable: 'not readable with this token: o/g' }).map(text).slice(0, 3)).toEqual(['polling failed: o/r (x)', 'not readable with this token: o/g', '']);
+  });
+
+  it('drops the agent column on a narrow pane, and gives failing jobs one line', () => {
+    const red = forge({ issues: [issue(7, { title: 'lexer rewrite' })], pulls: [pull(107, { checks: [check('test-aarch64', 'failure', 8), check('lint', 'success', 8)] })], runs: [run(8, { branch: 'feat/7', jobs: [{ id: 2, run: 8, name: 'test-aarch64', state: 'failure', url: 'u', steps: [] }] })] });
+    const rs = rowsOf([entry('q7', { issue: { repo: 'o/r', number: 7 }, startedAt: T0 })], new Map([['o/r', red]]), [{ cwd: '/w', repo: 'o/r', branch: 'feat/7', loop: { id: 'a', name: 'fixer', description: 'fix', status: 'running' } }], []);
+    const wide = paneRows({ rows: rs, feed: [], now: T0, height: 8, cols: 80 }).map(text);
+    expect(wide.slice(1, 4)).toEqual(['   issue  title                                         pr          ci     agent', '●  r#7    lexer rewrite                                 #107        2/2    fixer', '     ✗ test-aarch64']);
+    const narrow = paneRows({ rows: rs, feed: [], now: T0, height: 8, cols: 40 }).map(text);
+    expect(narrow.slice(1, 3)).toEqual(['   issue  title        pr          ci', '●  r#7    lexer rewr…  #107        2/2']);
   });
 
   it('counts the queue on the status line', () => {
