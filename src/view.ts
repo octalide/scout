@@ -302,11 +302,12 @@ export function statusText(rows: readonly EntryRow[]): string | undefined {
 export type AgentRowInput = { rows: readonly EntryRow[]; status: string; startTime: number; tokenCount: number; now: number; cols: number };
 
 // an agent's row: what it is on and its title, the pr and ci mark when one entry has a pr, then its status, age and
-// tokens. the title gives way first; several entries are named without titles
+// tokens. the title gives way first, then what it is on, so the tail stays; several entries are named without titles
+// what an agent is on keeps this much of the row before its tail gives way, which the surface cuts at its edge
+const NAMES_MIN = 12;
+
 export function agentRow(a: AgentRowInput): Row {
   const one = a.rows.length === 1 ? a.rows[0] : undefined;
-  const names = a.rows.map((r) => (r.entry.issue ? nameOf(r, 1) : oneLine(r.title)));
-  const head: Segment = { text: names.join(', '), bold: true, ...(one ? linkOf(one) : {}) };
   const right: Row = [];
   const p = one?.pull;
   if (one && p) {
@@ -316,8 +317,10 @@ export function agentRow(a: AgentRowInput): Row {
     if (open && one.checks.length) right.push({ text: ` ${v.mark}`, ...(v.color ? { color: v.color } : { dim: true }) });
   }
   right.push({ text: `  ${a.status}  ${ago(a.startTime, a.now)}  ${tokens(a.tokenCount)}`, dim: true });
-  const used = head.text.length + right.reduce((n, g) => n + g.text.length, 0);
-  const room = a.cols - used - 1;
+  const tail = right.reduce((n, g) => n + g.text.length, 0);
+  const names = a.rows.map((r) => (r.entry.issue ? nameOf(r, 1) : oneLine(r.title))).join(', ');
+  const head: Segment = { text: clip(names, Math.max(Math.min(names.length, NAMES_MIN), a.cols - tail - 1)), bold: true, ...(one ? linkOf(one) : {}) };
+  const room = a.cols - tail - head.text.length - 1;
   const title = one?.entry.issue ? oneLine(one.title) : '';
   const mid: Row = title && room >= 4 ? [{ text: ` ${clip(title, room)}` }] : [];
   return [head, ...mid, ...right];

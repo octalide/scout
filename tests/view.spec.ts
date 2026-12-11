@@ -113,6 +113,15 @@ describe('agentRow', () => {
     expect(text(at(30))).toBe('r#5316  #5320 dft ◐  running  12m  48k');
   });
 
+  it('clips a long step or several entries before the tail', () => {
+    const step = rowsOf([{ id: 'q2', text: 'cut the 8.0.2 release, bump every pin and post the notes', source: 'queue', addedAt: T0, startedAt: T0 }], new Map(), [], []);
+    const both = [...rows, ...step];
+    const tail = '  running  12m  48k';
+    const s = agentRow({ rows: step, status: 'running', startTime: T0 - 12 * 60_000, tokenCount: 48_200, now: T0, cols: 40 });
+    expect(text(s)).toBe(`cut the 8.0.2 relea…${tail}`);
+    expect(text(agentRow({ rows: both, status: 'running', startTime: T0 - 12 * 60_000, tokenCount: 48_200, now: T0, cols: 40 }))).toBe(`r#5316, cut the 8.0…${tail}`);
+  });
+
   it('closes its colors without a full reset, and links the reference', () => {
     expect(ansi([{ text: 'a', bold: true, url: 'u' }, { text: 'b', color: 'red' }])).toBe('\x1b]8;;u\x1b\\\x1b[1ma\x1b[22m\x1b]8;;\x1b\\\x1b[31mb\x1b[39m');
   });
