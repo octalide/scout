@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.2
+
+- An agent row's title takes the rest of the row, so its PR, CI, status, age and tokens end at the right edge (#41).
+
 ## 0.4.1
 
 - The agent rows scout draws line up in shared columns: reference, title, PR and CI, then status, age and tokens. A nested row's title is narrower by its indent, so its later columns hold (#39).

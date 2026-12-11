@@ -104,10 +104,12 @@ describe('agentRow', () => {
   const all = [release!, parser!, step!];
   const draw = (rows: typeof all[number], cols: number, depth = 0) => text(agentRow({ rows, status: 'running', startTime: T0 - 12 * 60_000, tokenCount: 48_200, now: T0, depth }, agentLayout(all, cols)));
 
-  it('lines every row up in shared columns: reference, title, pr and ci, then status, age and tokens', () => {
-    expect(draw(release!, 100)).toBe('r#5316 cut the 8.0.2 release from main  #5320 dft  ◐  running  12m   48k');
-    expect(draw(parser!, 100)).toBe('r#7    parser                                         running  12m   48k');
-    expect(draw(step!, 100)).toBe('8.0.2 release                                         running  12m   48k');
+  it('lines every row up in shared columns, its pr, ci and tail ending at the right edge', () => {
+    const rows = all.map((r) => draw(r, 100));
+    expect(rows.map((r) => r.length)).toEqual([100, 100, 100]);
+    expect(rows[0]).toMatch(/^r#5316 cut the 8\.0\.2 release from main +#5320 dft  ◐  running  12m   48k$/);
+    expect(rows[1]).toMatch(/^r#7    parser {40,}running  12m   48k$/);
+    expect(rows[2]).toMatch(/^8\.0\.2 release {40,}running  12m   48k$/);
     expect(agentRow({ rows: release!, status: 'running', startTime: T0, tokenCount: 0, now: T0, depth: 0 }, agentLayout(all, 100))[0]?.url).toBe('https://github.com/o/r/pull/5320');
   });
 

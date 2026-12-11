@@ -302,8 +302,9 @@ export function statusText(rows: readonly EntryRow[]): string | undefined {
 // is how far the row nests, each level two columns narrower
 export type AgentRowInput = { rows: readonly EntryRow[]; status: string; startTime: number; tokenCount: number; now: number; depth: number };
 
-// the columns every row scout draws in the agent list shares, so they line up: the reference, the title, and whether
-// any row has a pr. a step, or several entries, spans the reference and title columns
+// the columns every row scout draws in the agent list shares, so they line up: the reference, the title, which takes
+// the rest of the row so the pr, ci and tail end at its right edge, and whether any row has a pr. a step, or several
+// entries, spans the reference and title columns
 export type AgentLayout = { name: number; title: number; pr: boolean };
 
 const NAME_MAX = 24;
@@ -321,9 +322,8 @@ export function agentLayout(all: readonly (readonly EntryRow[])[], cols: number)
   const single = all.filter((rows) => !spans(rows)).map((rows) => rows[0]!);
   const name = Math.min(NAME_MAX, Math.max(1, ...single.map((r) => nameOf(r, 1).length)));
   const pr = all.some((rows) => rows.length === 1 && rows[0]!.pull !== undefined);
-  const want = Math.max(0, ...single.map((r) => oneLine(r.title).length), ...all.filter(spans).map((rows) => spanText(rows).length - name - 1));
   const room = cols - name - 1 - (pr ? AGENT_PR : 0) - TAIL;
-  return { name, title: Math.max(0, Math.min(want, room)), pr };
+  return { name, title: Math.max(0, room), pr };
 }
 
 // text cut or padded to exactly n columns

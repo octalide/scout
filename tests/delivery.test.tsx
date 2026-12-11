@@ -117,7 +117,7 @@ test('an agent named for an issue draws its row from it, and one named for a pr 
   await $.ui.render(row('A'));
   await $.ui.render(row('B'));
   expect(drawn.get('A')?.label).toBe('o/r#7 parser · reading files');
-  expect(plain(drawn.get('A')?.body)).toMatch(/^r#7 parser  running  13m   48k$/);
+  expect(plain(drawn.get('A')?.body)).toMatch(/^r#7 parser +running  13m   48k$/);
   expect(drawn.get('A')?.body).toContain('\x1b]8;;https://github.com/o/r/issues/7\x1b\\');
   expect(drawn.get('B')).toEqual({ label: 'reading files' });
   await $.ui.render(row('A', { body: 'mine' }));
@@ -137,5 +137,5 @@ test('a start gives an agent its row, over what it was named for', async ($, on)
   await clock.advance(10_000);
   await $.ui.render(row('A'));
   expect(drawn.get('A')?.label).toBe('8.0.2 release · reading files');
-  expect(plain(drawn.get('A')?.body)).toMatch(/^8\.0\.2 release {2}running/);
+  expect(plain(drawn.get('A')?.body)).toMatch(/^8\.0\.2 release +running  12m   48k$/);
 });
