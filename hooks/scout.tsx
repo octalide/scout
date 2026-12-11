@@ -6,7 +6,7 @@ import { busy, RepoPoller } from '../src/poller.ts';
 import { repoOfRemote } from '../src/repo.ts';
 import { describeScope } from '../src/scope.ts';
 import { TOOLS, type ToolEnv } from '../src/tools.ts';
-import { agentRow, ansi, paneRows, type Row, statusText, type Tab, TABS, tabCounts, tabTitle } from '../src/view.ts';
+import { agentLayout, agentRow, ansi, paneRows, type Row, statusText, type Tab, TABS, tabCounts, tabTitle } from '../src/view.ts';
 import { agentRows, pinnedOf, reconcile, reposOf, rowsOf } from '../src/queue.ts';
 import type { Entry, Forge, Letter, RepoName, ScoutEvent, Subscription } from '../src/types.ts';
 import { endedBy, expired, matches, retiredBy } from '../src/watch.ts';
@@ -320,15 +320,18 @@ export const register: Register = (on) => {
     if (!r) return next(e);
     await read($, stampAtom);
     const queue = await read($, queueAtom);
-    const seat = r.seats.find((s) => s.loop.id === e.props.id);
-    const rows = seat ? agentRows(seat, queue, r.forges, r.seats) : [];
+    const work = (id: string) => {
+      const seat = r.seats.find((s) => s.loop.id === id);
+      return seat ? agentRows(seat, queue, r.forges, r.seats) : [];
+    };
+    const rows = work(e.props.id);
     if (!rows.length) return next(e);
     const tag = workTag(rows);
     const label = e.props.label.startsWith(tag) ? e.props.label : `${tag} · ${e.props.label}`;
     let depth = 0;
     for (let p = e.props.parentId; p !== undefined; p = r.seats.find((s) => s.loop.id === p)?.loop.parentId) depth++;
-    const cols = (e.props.columns ?? ROW_COLS) - 2 * depth;
-    const body = e.props.body ?? ansi(agentRow({ rows, status: e.props.status, startTime: e.props.startTime, tokenCount: e.props.tokenCount, now: await $.clock.now(), cols }));
+    const layout = agentLayout(e.props.rowIds.map(work).filter((w) => w.length), e.props.columns ?? ROW_COLS);
+    const body = e.props.body ?? ansi(agentRow({ rows, status: e.props.status, startTime: e.props.startTime, tokenCount: e.props.tokenCount, now: await $.clock.now(), depth }, layout));
     return next({ ...e, props: { ...e.props, label, body } });
   });
 

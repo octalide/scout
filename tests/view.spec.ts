@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { rowsOf } from '../src/queue.ts';
-import { agentRow, ansi, paneRows, type Row, statusText, tabCounts, tabTitle } from '../src/view.ts';
+import { agentLayout, agentRow, ansi, paneRows, statusText, tabCounts, tabTitle } from '../src/view.ts';
 import type { Entry, Subscription } from '../src/types.ts';
 import { check, forge, issue, pull, run, T0 } from './fixtures.ts';
 
@@ -98,28 +98,23 @@ describe('paneRows', () => {
 });
 
 describe('agentRow', () => {
-  const f = forge({ issues: [issue(5316, { title: 'cut the 8.0.2 release\nfrom main' })], pulls: [pull(5320, { head: 'feat/5316', draft: true, checks: [check('test', 'running')] })] });
-  const rows = rowsOf([{ id: 'q1', issue: { repo: 'o/r', number: 5316 }, source: 'queue', addedAt: T0, startedAt: T0 }], new Map([[f.repo, f]]), [], []);
-  const at = (cols: number) => agentRow({ rows, status: 'running', startTime: T0 - 12 * 60_000, tokenCount: 48_200, now: T0, cols });
-  const text = (r: Row) => r.map((g) => g.text).join('');
+  const f = forge({ issues: [issue(5316, { title: 'cut the 8.0.2 release\nfrom main' }), issue(7, { title: 'parser' })], pulls: [pull(5320, { head: 'feat/5316', draft: true, checks: [check('test', 'running')] })] });
+  const queue: Entry[] = [entry('q1', { issue: { repo: 'o/r', number: 5316 }, startedAt: T0 }), entry('q2', { issue: { repo: 'o/r', number: 7 }, startedAt: T0 }), entry('q3', { text: '8.0.2 release', startedAt: T0 })];
+  const [release, parser, step] = rowsOf(queue, new Map([[f.repo, f]]), [], []).map((r) => [r]);
+  const all = [release!, parser!, step!];
+  const draw = (rows: typeof all[number], cols: number, depth = 0) => text(agentRow({ rows, status: 'running', startTime: T0 - 12 * 60_000, tokenCount: 48_200, now: T0, depth }, agentLayout(all, cols)));
 
-  it('names the entry, its title, pr and ci, then status, age and tokens, on one line', () => {
-    expect(text(at(80))).toBe('r#5316 cut the 8.0.2 release from main  #5320 dft ◐  running  12m  48k');
-    expect(at(80)[0]?.url).toBe('https://github.com/o/r/pull/5320');
+  it('lines every row up in shared columns: reference, title, pr and ci, then status, age and tokens', () => {
+    expect(draw(release!, 100)).toBe('r#5316 cut the 8.0.2 release from main  #5320 dft  ◐  running  12m   48k');
+    expect(draw(parser!, 100)).toBe('r#7    parser                                         running  12m   48k');
+    expect(draw(step!, 100)).toBe('8.0.2 release                                         running  12m   48k');
+    expect(agentRow({ rows: release!, status: 'running', startTime: T0, tokenCount: 0, now: T0, depth: 0 }, agentLayout(all, 100))[0]?.url).toBe('https://github.com/o/r/pull/5320');
   });
 
-  it('gives way in the title first', () => {
-    expect(text(at(50))).toBe('r#5316 cut the 8.…  #5320 dft ◐  running  12m  48k');
-    expect(text(at(30))).toBe('r#5316  #5320 dft ◐  running  12m  48k');
-  });
-
-  it('clips a long step or several entries before the tail', () => {
-    const step = rowsOf([{ id: 'q2', text: 'cut the 8.0.2 release, bump every pin and post the notes', source: 'queue', addedAt: T0, startedAt: T0 }], new Map(), [], []);
-    const both = [...rows, ...step];
-    const tail = '  running  12m  48k';
-    const s = agentRow({ rows: step, status: 'running', startTime: T0 - 12 * 60_000, tokenCount: 48_200, now: T0, cols: 40 });
-    expect(text(s)).toBe(`cut the 8.0.2 relea…${tail}`);
-    expect(text(agentRow({ rows: both, status: 'running', startTime: T0 - 12 * 60_000, tokenCount: 48_200, now: T0, cols: 40 }))).toBe(`r#5316, cut the 8.0…${tail}`);
+  it('narrows the title to the row, and a nested row by its indent, so the later columns hold', () => {
+    expect(draw(release!, 60)).toBe('r#5316 cut the 8.0.2 rele…  #5320 dft  ◐  running  12m   48k');
+    expect(draw(parser!, 60, 1).length).toBe(draw(parser!, 60).length - 2);
+    expect(draw(parser!, 60, 1).indexOf('running')).toBe(draw(parser!, 60).indexOf('running') - 2);
   });
 
   it('closes its colors without a full reset, and links the reference', () => {

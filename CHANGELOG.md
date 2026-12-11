@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.1
+
+- The agent rows scout draws line up in shared columns: reference, title, PR and CI, then status, age and tokens. A nested row's title is narrower by its indent, so its later columns hold (#39).
+
 ## 0.4.0
 
 - An agent's row in the agent list is drawn as one line: what it is on with its title, the PR and CI mark, then status, age and tokens. An agent scout knows nothing of keeps the engine's row.

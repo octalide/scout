@@ -298,32 +298,56 @@ export function statusText(rows: readonly EntryRow[]): string | undefined {
   return [`scout ${active.length} now`, queued ? `${queued} next` : '', running ? `${running} ci running` : '', failing ? `${failing} failing` : ''].filter(Boolean).join(' · ');
 }
 
-// what an agent's row in the agent list is drawn from: the rows of its work, and the engine's own facts about it
-export type AgentRowInput = { rows: readonly EntryRow[]; status: string; startTime: number; tokenCount: number; now: number; cols: number };
+// what an agent's row in the agent list is drawn from: the rows of its work, and the engine's own facts about it. depth
+// is how far the row nests, each level two columns narrower
+export type AgentRowInput = { rows: readonly EntryRow[]; status: string; startTime: number; tokenCount: number; now: number; depth: number };
 
-// an agent's row: what it is on and its title, the pr and ci mark when one entry has a pr, then its status, age and
-// tokens. the title gives way first, then what it is on, so the tail stays; several entries are named without titles
-// what an agent is on keeps this much of the row before its tail gives way, which the surface cuts at its edge
-const NAMES_MIN = 12;
+// the columns every row scout draws in the agent list shares, so they line up: the reference, the title, and whether
+// any row has a pr. a step, or several entries, spans the reference and title columns
+export type AgentLayout = { name: number; title: number; pr: boolean };
 
-export function agentRow(a: AgentRowInput): Row {
+const NAME_MAX = 24;
+const STATUS_W = 7;
+// the pr column: gap, the pr, a space and its ci mark
+const AGENT_PR = 2 + PR_W + 2;
+// the tail: status, age and tokens, each a fixed width
+const TAIL = 2 + STATUS_W + 2 + 3 + 2 + 4;
+
+const spans = (rows: readonly EntryRow[]): boolean => rows.length !== 1 || !rows[0]!.entry.issue;
+const spanText = (rows: readonly EntryRow[]): string => rows.map((r) => (r.entry.issue ? nameOf(r, 1) : oneLine(r.title))).join(', ');
+
+// one layout from the work of every agent row scout draws, for a top-level row of `cols` columns
+export function agentLayout(all: readonly (readonly EntryRow[])[], cols: number): AgentLayout {
+  const single = all.filter((rows) => !spans(rows)).map((rows) => rows[0]!);
+  const name = Math.min(NAME_MAX, Math.max(1, ...single.map((r) => nameOf(r, 1).length)));
+  const pr = all.some((rows) => rows.length === 1 && rows[0]!.pull !== undefined);
+  const want = Math.max(0, ...single.map((r) => oneLine(r.title).length), ...all.filter(spans).map((rows) => spanText(rows).length - name - 1));
+  const room = cols - name - 1 - (pr ? AGENT_PR : 0) - TAIL;
+  return { name, title: Math.max(0, Math.min(want, room)), pr };
+}
+
+// text cut or padded to exactly n columns
+const cell = (s: string, n: number): string => (n <= 0 ? '' : clip(s, n).padEnd(n));
+
+// an agent's row in the shared layout: what it is on and its title, its pr and ci mark, then its status, age and tokens.
+// a nested row's title is narrower by its indent, so the later columns line up with the top level's
+export function agentRow(a: AgentRowInput, l: AgentLayout): Row {
   const one = a.rows.length === 1 ? a.rows[0] : undefined;
-  const right: Row = [];
-  const p = one?.pull;
-  if (one && p) {
-    const open = p.state === 'open';
-    const v = VERDICT[open ? one.verdict : 'none'];
-    right.push({ text: `  ${prText(one)}`, dim: true });
-    if (open && one.checks.length) right.push({ text: ` ${v.mark}`, ...(v.color ? { color: v.color } : { dim: true }) });
+  const title = Math.max(0, l.title - 2 * a.depth);
+  const link = one ? linkOf(one) : {};
+  const head: Row = spans(a.rows)
+    ? [{ text: cell(spanText(a.rows), l.name + 1 + title), bold: true, ...link }]
+    : [{ text: cell(nameOf(one!, 1), l.name), bold: true, ...link }, { text: ` ${cell(oneLine(one!.title), title)}` }];
+  const mid: Row = [];
+  if (l.pr) {
+    const p = one?.pull;
+    const open = p?.state === 'open';
+    const v = VERDICT[open && one ? one.verdict : 'none'];
+    mid.push({ text: `  ${cell(one && p ? prText(one) : '', PR_W)} `, dim: true });
+    mid.push(open && one?.checks.length ? { text: v.mark, ...(v.color ? { color: v.color } : { dim: true }) } : { text: ' ' });
   }
-  right.push({ text: `  ${a.status}  ${ago(a.startTime, a.now)}  ${tokens(a.tokenCount)}`, dim: true });
-  const tail = right.reduce((n, g) => n + g.text.length, 0);
-  const names = a.rows.map((r) => (r.entry.issue ? nameOf(r, 1) : oneLine(r.title))).join(', ');
-  const head: Segment = { text: clip(names, Math.max(Math.min(names.length, NAMES_MIN), a.cols - tail - 1)), bold: true, ...(one ? linkOf(one) : {}) };
-  const room = a.cols - tail - head.text.length - 1;
-  const title = one?.entry.issue ? oneLine(one.title) : '';
-  const mid: Row = title && room >= 4 ? [{ text: ` ${clip(title, room)}` }] : [];
-  return [head, ...mid, ...right];
+  const tail = { text: `  ${cell(a.status, STATUS_W)}  ${ago(a.startTime, a.now).padStart(3)}  ${tokens(a.tokenCount).padStart(4)}`, dim: true };
+  return [...head, ...mid, tail];
 }
 
 function linkOf(row: EntryRow): Pick<Segment, 'url'> {

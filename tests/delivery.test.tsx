@@ -117,7 +117,7 @@ test('an agent named for an issue draws its row from it, and one named for a pr 
   await $.ui.render(row('A'));
   await $.ui.render(row('B'));
   expect(drawn.get('A')?.label).toBe('o/r#7 parser · reading files');
-  expect(plain(drawn.get('A')?.body)).toMatch(/^r#7 parser +running {2}13m {2}48k$/);
+  expect(plain(drawn.get('A')?.body)).toMatch(/^r#7 parser  running  13m   48k$/);
   expect(drawn.get('A')?.body).toContain('\x1b]8;;https://github.com/o/r/issues/7\x1b\\');
   expect(drawn.get('B')).toEqual({ label: 'reading files' });
   await $.ui.render(row('A', { body: 'mine' }));
