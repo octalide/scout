@@ -1,12 +1,12 @@
 import { isDone, isPassing, verdictOf } from './checks.ts';
 import { fromJobs, type RestJobs } from './forge.ts';
-import { checkSummary, entryLine, eventLine, issueLine, jobLine, pullLine, queueText, runLine, subscriptionLine } from './format.ts';
+import { checkSummary, entryLine, eventLine, issueLine, jobLine, pullLine, queueText, runLine, spendLine, subscriptionLine } from './format.ts';
 import type { GitHub } from './github.ts';
 import { trimLog } from './log.ts';
 import { assign, type EntryRow, entryName, findEntry, nextId, parseCondition, parseIssue, type Place, place, stateOf } from './queue.ts';
 import { isRepoName, itemKey } from './repo.ts';
 import { parseScope } from './scope.ts';
-import type { CiFilter, Entry, Forge, RepoName, ScoutEvent, Subscription, Until } from './types.ts';
+import type { CiFilter, Entry, Forge, RepoName, ScoutEvent, Spend, Subscription, Until } from './types.ts';
 import { endedBy } from './watch.ts';
 import { isLiveStatus, pullFor } from './work.ts';
 
@@ -27,6 +27,8 @@ export type ToolEnv = {
   id: () => string;
   // the session's agents, as the engine lists them
   agents: () => Promise<{ id: string; name?: string; status: string }[]>;
+  // what inferring agents' work has spent, undefined when it is turned off
+  spend: () => Promise<Spend | undefined>;
 };
 
 // one tool the model calls as mcp__scout__<name>; agent is the calling loop, undefined for the main loop
@@ -258,7 +260,7 @@ const VIEWS = ['queue', 'next', 'issue', 'pr', 'issues', 'prs', 'runs', 'events'
 const view: Tool = {
   name: 'view',
   description:
-    'Read GitHub state through scout, which answers from its own conditional polls and costs no API quota when nothing moved. Prefer it to gh for reading: queue (this session\'s timeline: what finished, what is under way with its PR, CI, running jobs and agents, and what waits, in order), next (the first waiting entry), issue <number> (body and latest comments), pr <number> (checks and live jobs), issues and prs (open, in one repository), runs (recent workflow runs), events (the latest events scout saw), rates (api quota).',
+    'Read GitHub state through scout, which answers from its own conditional polls and costs no API quota when nothing moved. Prefer it to gh for reading: queue (this session\'s timeline: what finished, what is under way with its PR, CI, running jobs and agents, and what waits, in order), next (the first waiting entry), issue <number> (body and latest comments), pr <number> (checks and live jobs), issues and prs (open, in one repository), runs (recent workflow runs), events (the latest events scout saw), rates (api quota, and the tokens spent inferring what agents work on).',
   placement: { isDeferred: false, isReadOnly: true, searchHint: 'github issue pr checks runs jobs events rates', whenToUse: 'Read issues, PRs with their checks and running jobs, runs and events, instead of gh.' },
   inputSchema: {
     type: 'object',
@@ -283,8 +285,10 @@ const view: Tool = {
         const feed = await env.feed();
         return feed.length ? feed.slice(-40).map((e) => eventLine(e, now)).join('\n') : 'no events yet';
       }
-      case 'rates':
-        return Object.entries(env.gh.rates).map(([pool, r]) => `${pool}: ${r.remaining}/${r.limit}, resets in ${Math.max(0, Math.round((r.resetAt - now) / 60_000))}m`).join('\n') || 'no requests yet';
+      case 'rates': {
+        const pools = Object.entries(env.gh.rates).map(([pool, r]) => `${pool}: ${r.remaining}/${r.limit}, resets in ${Math.max(0, Math.round((r.resetAt - now) / 60_000))}m`);
+        return [...(pools.length ? pools : ['no requests yet']), spendLine(await env.spend())].join('\n');
+      }
     }
     const repo = repoOf(env, input.repo);
     const forge = await env.forge(repo);

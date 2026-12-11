@@ -4,11 +4,17 @@ import { fakeGitHub } from './fakegithub.ts';
 const T0 = Date.parse('2026-10-01T12:00:00Z');
 type On = Parameters<TestBody>[1];
 
-// the engine beneath the mod: a checkout of o/r on main, agents as the test lists them, a fake github, and a record of
-// what the mod sends and submits
-function engine(on: On, agents: { id: string; status: string; description?: string }[]) {
+// the engine beneath the mod: a checkout of o/r on main, agents as the test lists them, a fake github, a small model
+// that answers what `reply` holds, and a record of what the mod sends, submits and asks the model
+function engine(on: On, agents: { id: string; status: string; description?: string; label?: string }[], reply = 'none', gate: Promise<void> = Promise.resolve()) {
   const gh = fakeGitHub();
-  const out = { sent: [] as { to: unknown; text: string }[], submitted: [] as string[] };
+  const out = { sent: [] as { to: unknown; text: string }[], submitted: [] as string[], asked: [] as { model: string; prompt: string }[] };
+  on('model.complete', async (_, e) => {
+    await gate;
+    out.asked.push({ model: e.model ?? '', prompt: typeof e.prompt === 'string' ? e.prompt : '' });
+    return { value: { isAnswered: true, text: reply, usage: { input_tokens: 400, output_tokens: 5, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } } };
+  });
+  on('session.messages', () => ({ value: [{ role: 'assistant', text: '', toolUses: [{ tool_use_id: 't', tool: 'Bash', input: { command: 'npm version 8.0.2' } }] }] as never }));
   on('command.register', () => ({ value: { command: 'scout' } }));
   on('tool.register', (_, e) => ({ value: { tool: `mcp__scout__${e.name}` } }));
   on('ui.open', () => ({ value: { isPlaced: true } }));
@@ -16,7 +22,7 @@ function engine(on: On, agents: { id: string; status: string; description?: stri
   on('ui.status', () => ({ value: undefined }));
   on('ui.log', () => ({ value: undefined }));
   on('session.cwd', () => ({ value: '/w' }));
-  on('agent.list', () => ({ value: agents.map((a) => ({ ...a, description: a.description ?? `agent ${a.id}`, type: 'general-purpose', kind: 'local_agent', taskStatus: 'running', label: '', startTime: 0, cwd: `/w/${a.id}` })) as never }));
+  on('agent.list', () => ({ value: agents.map((a) => ({ ...a, description: a.description ?? `agent ${a.id}`, type: 'general-purpose', kind: 'local_agent', taskStatus: 'running', label: a.label ?? a.description ?? `agent ${a.id}`, startTime: 0, cwd: `/w/${a.id}` })) as never }));
   on('process.run', (_, e) => {
     const argv = e.argv.join(' ');
     const stdout = argv === 'gh auth token' ? 't' : argv.endsWith('remote.origin.url') ? 'git@github.com:o/r.git' : argv.endsWith('--abbrev-ref HEAD') ? 'main' : '';
@@ -138,4 +144,81 @@ test('a start gives an agent its row, over what it was named for', async ($, on)
   await $.ui.render(row('A'));
   expect(drawn.get('A')?.label).toBe('8.0.2 release · reading files');
   expect(plain(drawn.get('A')?.body)).toMatch(/^8\.0\.2 release +running  12m   48k$/);
+});
+
+test('an agent no source places is labelled with the entry a small model infers, marked as inferred', async ($, on) => {
+  const agents = [{ id: 'A', status: 'running', description: 'cut it', label: 'Bumping versions for the release' }];
+  const { out } = engine(on, agents, 'entry q1');
+  const drawn = rows(on);
+  const clock = mock.clock(on, { now: T0 });
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true });
+  await clock.settle();
+  await $.tool.call({ tool: 'mcp__scout__queue', action: 'add', items: ['8.0.2 release'] });
+  agents[0]!.label = 'Tagging v8.0.2';
+  await clock.advance(10_000);
+  expect(out.asked.at(-1)?.model).toBe('haiku');
+  expect(out.asked.at(-1)?.prompt).toContain('q1 step 8.0.2 release');
+  expect(out.asked.at(-1)?.prompt).toContain('Bash npm version 8.0.2');
+  await $.ui.render(row('A'));
+  expect(drawn.get('A')?.label).toBe('~8.0.2 release · reading files');
+  expect(plain(drawn.get('A')?.body)).toMatch(/^~8\.0\.2 release +running/);
+  const queue = await $.tool.call({ tool: 'mcp__scout__view', what: 'queue' });
+  expect(JSON.stringify(queue)).toMatch(/next:.*q1 8\.0\.2 release.*queued · on it: ~cut it/);
+  expect(JSON.stringify(await $.tool.call({ tool: 'mcp__scout__view', what: 'rates' }))).toMatch(/inference: \d+ calls?, \d+ in, \d+ out/);
+  const asked = out.asked.length;
+  await clock.advance(30_000);
+  expect(out.asked.length).toBe(asked);
+  await $.tool.call({ tool: 'mcp__scout__queue', action: 'start', items: ['q1'], agentId: 'A' });
+  await clock.advance(10_000);
+  await $.ui.render(row('A'));
+  expect(drawn.get('A')?.label).toBe('8.0.2 release · reading files');
+  expect(out.asked.length).toBe(asked);
+});
+
+test('a tick during a call asks nothing more, and an agent with no summary yet is not asked', async ($, on) => {
+  const agents = [{ id: 'A', status: 'running', label: 'Reading' }, { id: 'B', status: 'running' }];
+  let release = () => {};
+  const held = new Promise<void>((done) => (release = done));
+  const { out } = engine(on, agents, 'none', held);
+  const clock = mock.clock(on, { now: T0 });
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true });
+  await clock.settle();
+  await clock.advance(20_000);
+  release();
+  await clock.advance(10_000);
+  expect(out.asked.length).toBe(1);
+  expect(out.asked[0]?.prompt).toContain('<progress>Reading</progress>');
+});
+
+test('a turn end asks again', async ($, on) => {
+  const { out } = engine(on, [{ id: 'A', status: 'running', label: 'Reading' }], 'text bisecting a flaky test');
+  const drawn = rows(on);
+  on('turn.complete', () => ({ text: '' }));
+  const clock = mock.clock(on, { now: T0 });
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true });
+  await clock.settle();
+  await clock.advance(10_000);
+  const asked = out.asked.length;
+  expect(asked).toBe(1);
+  await $.turn.complete({ agentId: 'A', answer: 'done', durationMs: 1, isAborted: false, turnId: 't', reason: 'answer' });
+  await clock.advance(1_000);
+  expect(out.asked.length).toBe(asked + 1);
+  await $.ui.render(row('A'));
+  expect(drawn.get('A')?.label).toBe('~bisecting a flaky test · reading files');
+});
+
+test('the inference option turned off asks nothing', { options: { infer: false } }, async ($, on) => {
+  const { out } = engine(on, [{ id: 'A', status: 'running', label: 'Reading' }], 'text bisecting');
+  const drawn = rows(on);
+  on('turn.complete', () => ({ text: '' }));
+  const clock = mock.clock(on, { now: T0 });
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true });
+  await clock.settle();
+  await clock.advance(10_000);
+  await $.turn.complete({ agentId: 'A', answer: 'done', durationMs: 1, isAborted: false, turnId: 't', reason: 'answer' });
+  await clock.advance(1_000);
+  expect(out.asked).toEqual([]);
+  await $.ui.render(row('A'));
+  expect(drawn.get('A')).toEqual({ label: 'reading files' });
+  expect(JSON.stringify(await $.tool.call({ tool: 'mcp__scout__view', what: 'rates' }))).toContain('inference: off');
 });

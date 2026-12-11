@@ -205,6 +205,13 @@ export type ScoutEvent = {
 // an event waiting for its loop, with when it was queued
 export type ScoutLetter = { event: ScoutEvent; agent?: string; at: number };
 
+// what a small model last read an agent as working on: an open entry's id, a short line when none fits, or neither.
+// kept for every attempt, so the progress summary it read is not asked about again
+export type ScoutGuess = { label: string; at: number; entry?: string; text?: string };
+
+// what inference has spent this session, in calls and tokens
+export type ScoutSpend = { calls: number; input: number; output: number };
+
 declare module 'claude-code' {
   interface PluginState {
     scout: {
@@ -215,9 +222,12 @@ declare module 'claude-code' {
       feed: Shaped<ScoutEvent[]>;
       // events not yet handed to the loop they are for
       letters: Shaped<ScoutLetter[]>;
-      // bumped as scout's joined view changes, so a drawing that reads it is drawn again
+      // agent id -> its latest inferred work, advisory and below every other source
+      guesses: Shaped<Record<string, ScoutGuess>>;
+      spend: Shaped<ScoutSpend>;
       // the pane's tab: the overview or one section with every entry
       tab: 'all' | 'done' | 'now' | 'next' | 'watching' | 'events';
+      // bumped as scout's joined view changes, so a drawing that reads it is drawn again
       stamp: number;
     };
   }

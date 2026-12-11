@@ -7,12 +7,13 @@ import { repoOfRemote } from '../src/repo.ts';
 import { describeScope } from '../src/scope.ts';
 import { TOOLS, type ToolEnv } from '../src/tools.ts';
 import { agentLayout, agentRow, ansi, paneRows, type Row, statusText, type Tab, TABS, tabCounts, tabTitle } from '../src/view.ts';
-import { agentRows, pinnedOf, reconcile, reposOf, rowsOf } from '../src/queue.ts';
-import type { Entry, Forge, Letter, RepoName, ScoutEvent, Subscription } from '../src/types.ts';
+import { agentRows, pinnedOf, reconcile, reposOf, rowsOf, settled, workOf } from '../src/queue.ts';
+import type { Entry, Forge, Guess, Letter, RepoName, ScoutEvent, Spend, Subscription } from '../src/types.ts';
+import { choicesOf, MAX_TOKENS, MESSAGES_READ, MODEL, NO_SPEND, parseReply, promptOf, SYSTEM, spent, TIMEOUT_MS, toolLine } from '../src/infer.ts';
 import { endedBy, expired, matches, retiredBy } from '../src/watch.ts';
 import { afterPoll, pollProblems, type Schedule } from '../src/schedule.ts';
 import { workTag } from '../src/format.ts';
-import type { Seat } from '../src/work.ts';
+import { isLive, type Seat } from '../src/work.ts';
 
 type $ = EngineInterface;
 
@@ -35,6 +36,8 @@ const subsAtom = atom({ plugin: 'scout', key: 'subscriptions' } as const, [] as 
 const lettersAtom = atom({ plugin: 'scout', key: 'letters' } as const, [] as Letter[], { shape: 'letters-1' });
 const stampAtom = atom({ plugin: 'scout', key: 'stamp' } as const, 0);
 const tabAtom = atom({ plugin: 'scout', key: 'tab' } as const, 'all' as Tab);
+const guessesAtom = atom({ plugin: 'scout', key: 'guesses' } as const, {} as Record<string, Guess>, { shape: 'guesses-1' });
+const spendAtom = atom({ plugin: 'scout', key: 'spend' } as const, NO_SPEND as Spend, { shape: 'spend-1' });
 const forgeFamily = atom({ plugin: 'scout', key: 'forge' } as const, null as Forge | null, { shape: 'forge-1' });
 
 // what one load of the module holds in memory: the client, its pollers and where each loop sits. everything that must
@@ -55,6 +58,11 @@ type Runtime = {
   pending: ScoutEvent[];
   ticking: boolean;
   timers: { cancel: () => void }[];
+  // whether a small model infers what unattributed agents work on (the manifest's infer option)
+  infer: boolean;
+  // agents with an inference in flight, and those asked about again while it was
+  inferring: Set<string>;
+  again: Set<string>;
 };
 
 let rt: Runtime | undefined;
@@ -157,6 +165,63 @@ function endedEvent(s: Subscription, line: string, now: number): ScoutEvent {
   return { id: `${s.id}:ended`, kind, repo: s.repo, at: now, tags: ['ended'], text: `watch ${s.id} on ${describeScope(s)} ended: ${line}` };
 }
 
+// an agent's work inferred by a small model, one call at a time per agent; asked again while in flight, it runs once
+// more after
+async function infer($: $, r: Runtime, id: string): Promise<void> {
+  if (r.inferring.has(id)) return void r.again.add(id);
+  r.inferring.add(id);
+  try {
+    do {
+      r.again.delete(id);
+      await inferOnce($, r, id);
+    } while (r.again.has(id));
+  } catch (e) {
+    $.ui.log(`scout: inferring ${id} failed: ${(e as Error).message}`, { to: 'debug' });
+  } finally {
+    r.inferring.delete(id);
+  }
+}
+
+async function inferOnce($: $, r: Runtime, id: string): Promise<void> {
+  const info = (await $.agent.list()).find((a) => a.id === id);
+  const at = r.seats.find((s) => s.loop.id === id);
+  if (!info || !at) return;
+  const seat: Seat = { ...at, loop: { ...at.loop, description: info.description, status: info.status, label: info.label } };
+  const queue = await read($, queueAtom);
+  if (settled(workOf(seat, queue, r.forges))) return;
+  const choices = choicesOf(rowsOf(queue, r.forges, r.seats, []));
+  const recent = await $.session.messages({ agentId: id, last: MESSAGES_READ }).catch(() => undefined);
+  const tools = recent && !('deny' in recent) ? recent.flatMap((m) => m.toolUses.map((t) => toolLine(t.tool, t.input))) : [];
+  const res = await $.model
+    .complete({ model: MODEL, system: SYSTEM, prompt: promptOf({ loop: seat.loop, tools, choices }), effort: 'low', maxTokens: MAX_TOKENS, timeoutMs: TIMEOUT_MS })
+    .catch((e: Error) => void $.ui.log(`scout: inference refused: ${e.message}`, { to: 'debug' }));
+  if (res) await update($, spendAtom, (s) => spent(s, res.usage));
+  const now = await $.clock.now();
+  // every attempt is kept with the summary it read, so that summary is not asked about again; a call without an answer
+  // keeps what was inferred before
+  await update($, guessesAtom, (cur) => {
+    const prev = cur[id];
+    const got = res?.isAnswered ? parseReply(res.text, new Set(choices.map((c) => c.id))) : { ...(prev?.entry ? { entry: prev.entry } : {}), ...(prev?.text ? { text: prev.text } : {}) };
+    return { ...cur, [id]: { label: info.label, at: now, ...got } };
+  });
+  await update($, stampAtom, (n) => n + 1);
+}
+
+// inferences kept only for agents no other source places, and asked for an agent whose progress summary moved since
+// its last one (an agent with no summary yet reads as its description). a turn's end asks too, from its own hook
+async function inferences($: $, r: Runtime, queue: readonly Entry[]): Promise<void> {
+  const guesses = await read($, guessesAtom);
+  const open = new Set<string>();
+  for (const s of r.seats) {
+    const id = s.loop.id;
+    if (id === undefined || settled(workOf(s, queue, r.forges))) continue;
+    open.add(id);
+    const g = guesses[id];
+    if (r.infer && isLive(s.loop) && !r.inferring.has(id) && (g?.label ?? s.loop.description) !== s.loop.label) void infer($, r, id);
+  }
+  if (Object.keys(guesses).some((id) => !open.has(id))) await update($, guessesAtom, (cur) => Object.fromEntries(Object.entries(cur).filter(([id]) => open.has(id))));
+}
+
 // one pass: where the loops sit, which repositories are due, what they told and to whom, and the queue that follows
 async function tick($: $, r: Runtime): Promise<void> {
   if (r.ticking) return;
@@ -181,6 +246,7 @@ async function tick($: $, r: Runtime): Promise<void> {
     if (left.length !== subs.length) await update($, subsAtom, (cur) => cur.filter((s) => left.some((k) => k.id === s.id) || !subs.some((o) => o.id === s.id)), { lasts: 'transcript' });
     const next = reconcile(queue, r.seats, r.forges, now);
     if (JSON.stringify(next) !== JSON.stringify(queue)) await update($, queueAtom, (cur) => (JSON.stringify(cur) === JSON.stringify(queue) ? next : reconcile(cur, r.seats, r.forges, now)), { lasts: 'transcript' });
+    await inferences($, r, next);
     if (events.length) await update($, feedAtom, (f) => [...f, ...events].slice(-FEED_MAX));
     if (polled || moved) await update($, stampAtom, (n) => n + 1);
     $.ui.status(statusText(rowsOf(next, r.forges, r.seats, [])));
@@ -208,10 +274,11 @@ function toolEnv($: $, r: Runtime, now: number): ToolEnv {
       if (!f) throw new Error(`${repo} could not be read: ${r.schedule.get(repo)?.error ?? 'unknown error'}`);
       return f;
     },
-    rows: async () => rowsOf(await read($, queueAtom), r.forges, r.seats, await read($, feedAtom)),
+    rows: async () => rowsOf(await read($, queueAtom), r.forges, r.seats, await read($, feedAtom), await read($, guessesAtom)),
     feed: () => read($, feedAtom),
     id: () => `w${crypto.randomUUID().slice(0, 6)}`,
     agents: async () => (await $.agent.list()).map((a) => ({ id: a.id, ...(a.name ? { name: a.name } : {}), status: a.status })),
+    spend: async () => (r.infer ? read($, spendAtom) : undefined),
   };
 }
 
@@ -266,12 +333,14 @@ function drawPane($: $, e: Parameters<$['ui']['resolve']>[0], tab: Tab, counts: 
   );
 }
 
-export const register: Register = (on) => {
+export const register: Register = (on, options) => {
+  const inferOn = options.infer !== false;
+
   on('session.start', async ($, e, next) => {
     const started = await next(e);
     rt?.timers.forEach((t) => t.cancel());
     rt?.mailbox.stop();
-    const r: Runtime = { gh: client($), pollers: new Map(), schedule: new Map(), remotes: new Map(), seats: [], forges: new Map(), mailbox: mailbox($), inflight: new Map(), pending: [], ticking: false, timers: [] };
+    const r: Runtime = { gh: client($), pollers: new Map(), schedule: new Map(), remotes: new Map(), seats: [], forges: new Map(), mailbox: mailbox($), inflight: new Map(), pending: [], ticking: false, timers: [], infer: inferOn, inferring: new Set(), again: new Set() };
     rt = r;
     await r.mailbox.restore(await read($, lettersAtom));
     for (const t of TOOLS) await $.tool.register({ name: t.name, description: t.description, inputSchema: t.inputSchema, ...t.placement });
@@ -320,9 +389,10 @@ export const register: Register = (on) => {
     if (!r) return next(e);
     await read($, stampAtom);
     const queue = await read($, queueAtom);
+    const guesses = await read($, guessesAtom);
     const work = (id: string) => {
       const seat = r.seats.find((s) => s.loop.id === id);
-      return seat ? agentRows(seat, queue, r.forges, r.seats) : [];
+      return seat ? agentRows(seat, queue, r.forges, r.seats, guesses) : [];
     };
     const rows = work(e.props.id);
     if (!rows.length) return next(e);
@@ -345,7 +415,7 @@ export const register: Register = (on) => {
     const subs = await read($, subsAtom);
     const problems = pollProblems(r.schedule, reposOf(queue, subs.map((s) => s.repo), r.seats));
     const tab = await read($, tabAtom);
-    const input = { rows: rowsOf(queue, r.forges, r.seats, feed), feed, subs, now: await $.clock.now(), height: Math.max(8, e.props.scroll.bodyRows - 4), cols: e.props.bodyColumns, ...problems };
+    const input = { rows: rowsOf(queue, r.forges, r.seats, feed, await read($, guessesAtom)), feed, subs, now: await $.clock.now(), height: Math.max(8, e.props.scroll.bodyRows - 4), cols: e.props.bodyColumns, ...problems };
     return drawPane($, e, tab, tabCounts(input), tabTitle(input, tab), paneRows(input, tab), e.props.bodyColumns);
   });
 
@@ -363,7 +433,10 @@ export const register: Register = (on) => {
     const out = await next(e);
     if (rt) {
       if (e.agentId === undefined) await rt.mailbox.turnEnded();
-      else await rt.mailbox.agentEnded(e.agentId);
+      else {
+        await rt.mailbox.agentEnded(e.agentId);
+        if (rt.infer) void infer($, rt, e.agentId);
+      }
     }
     return out;
   });

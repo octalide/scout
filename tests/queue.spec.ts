@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { agentRows, assign, DONE_KEPT, findEntry, parseCondition, pinnedOf, parseIssue, place, reconcile, reposOf, rowsOf, stateOf } from '../src/queue.ts';
-import { workTag } from '../src/format.ts';
+import { agentRows, assign, DONE_KEPT, findEntry, parseCondition, pinnedOf, parseIssue, place, reconcile, reposOf, rowsOf, settled, stateOf, workOf } from '../src/queue.ts';
+import { entryLine, workTag } from '../src/format.ts';
 import { issueOfBranch as fromWork, refsIn, type Seat, seatIssues } from '../src/work.ts';
 import type { Entry, Forge } from '../src/types.ts';
 import { check, forge, issue, iso, pull, release, run, T0 } from './fixtures.ts';
@@ -77,6 +77,54 @@ describe('attribution', () => {
     expect(workTag(agentRows(a, q, forges(f), []))).toBe('o/r#8 issue 8');
     q = q.map((e) => (e.id === 'q2' ? { ...e, doneAt: T0 } : e));
     expect(workTag(agentRows(a, q, forges(f), []))).toBe('o/r#7 issue 7');
+  });
+});
+
+describe('inference', () => {
+  const f = forge({ issues: [issue(7), issue(8)] });
+  const q = [entry('q1', { text: '8.0.2 release' }), entry('q2', { issue: { repo: 'o/r', number: 8 }, startedAt: T0 }), entry('q3', { text: 'old', doneAt: T0 })];
+  const loose = seat('main', agent('a'));
+
+  it('labels an agent no other source places, and never starts or adds an entry', () => {
+    const g = { a: { label: 'x', at: T0, entry: 'q1' } };
+    expect(settled(workOf(loose, q, forges(f), g))).toBe(false);
+    expect(workTag(agentRows(loose, q, forges(f), [loose], g))).toBe('~8.0.2 release');
+    expect(reconcile(q, [loose], forges(f), T0)).toEqual(q);
+    const rows = rowsOf(q, forges(f), [loose], [], g);
+    expect(rows.map((r) => [r.entry.id, r.loops.map((l) => l.id), r.guessed.map((l) => l.id)])).toEqual([['q1', [], ['a']], ['q2', [], []], ['q3', [], []]]);
+    expect(entryLine(rows[0]!, T0)).toContain('on it: ~agent a');
+    expect(workTag(agentRows(loose, q, forges(f), [], { a: { label: 'x', at: T0, text: 'bisecting a flaky test' } }))).toBe('~bisecting a flaky test');
+  });
+
+  it('ranks below an assignment, a branch and a description', () => {
+    const g = (id: string) => ({ [id]: { label: 'x', at: T0, entry: 'q1' } });
+    const held = assign(q, new Set(['q2']), 'a');
+    expect(workTag(agentRows(loose, held, forges(f), [], g('a')))).toBe('o/r#8 issue 8');
+    const branch = seat('feat/7', agent('b'));
+    expect(settled(workOf(branch, q, forges(f), g('b')))).toBe(true);
+    expect(workTag(agentRows(branch, q, forges(f), [], g('b')))).toBe('o/r#7 issue 7');
+    const named = seat('main', { ...agent('c'), description: 'fix #7' } as never);
+    expect(workTag(agentRows(named, q, forges(f), [], g('c')))).toBe('o/r#7 issue 7');
+    expect(rowsOf(q, forges(f), [named], [], g('c'))[0]?.guessed).toEqual([]);
+  });
+
+  it('puts a seat on an open entry\'s pr head on that entry, in its row, the pane and reconcile, over a guess', () => {
+    const fp = forge({ issues: [issue(8)], pulls: [pull(30, { head: 'parser-work', closes: [8] })] });
+    const onHead = seat('parser-work', agent('d'));
+    const waiting = [entry('q1', { text: '8.0.2 release' }), entry('q2', { issue: { repo: 'o/r', number: 8 } })];
+    const g = { d: { label: 'x', at: T0, entry: 'q1' } };
+    expect(workOf(onHead, waiting, forges(fp), g)).toEqual({ held: [], issues: [{ repo: 'o/r', number: 8 }] });
+    expect(settled(workOf(onHead, waiting, forges(fp), g))).toBe(true);
+    expect(workTag(agentRows(onHead, waiting, forges(fp), [onHead], g))).toBe('o/r#8 issue 8');
+    expect(rowsOf(waiting, forges(fp), [onHead], [], g).map((r) => [r.entry.id, r.loops.map((l) => l.id), r.guessed.map((l) => l.id)])).toEqual([['q1', [], []], ['q2', ['d'], []]]);
+    expect(reconcile(waiting, [onHead], forges(fp), T0).map((e) => [e.id, stateOf(e)])).toEqual([['q1', 'queued'], ['q2', 'active']]);
+  });
+
+  it('drops an inferred entry once it finishes or leaves the queue, and never labels the main loop', () => {
+    expect(agentRows(loose, q, forges(f), [], { a: { label: 'x', at: T0, entry: 'q3' } })).toEqual([]);
+    expect(agentRows(loose, q, forges(f), [], { a: { label: 'x', at: T0, entry: 'q9' } })).toEqual([]);
+    expect(agentRows(loose, q, forges(f), [], { a: { label: 'x', at: T0 } })).toEqual([]);
+    expect(workOf(seat('main'), q, forges(f), { undefined: { label: 'x', at: T0, entry: 'q1' } }).guess).toBeUndefined();
   });
 });
 

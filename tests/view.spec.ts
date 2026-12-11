@@ -22,6 +22,12 @@ describe('paneRows', () => {
   ];
   const rows = rowsOf(queue, new Map([['o/r', f]]), [{ cwd: '/w', repo: 'o/r', branch: 'feat/1', loop: { id: 'a', name: 'fixer', description: 'fix', status: 'running' } }], []);
 
+  it('names a loop a model inferred on a waiting entry, marked', () => {
+    const guessed = rowsOf(queue, new Map([['o/r', f]]), [{ cwd: '/w', repo: 'o/r', branch: 'main', loop: { id: 'b', name: 'scout', description: 'look', status: 'running' } }], [], { b: { label: 'x', at: T0, entry: 'q3' } });
+    const out = paneRows({ rows: guessed, feed: [], now: T0, height: 40, cols: 80 }, 'next').map(text);
+    expect(out.at(-1)).toMatch(/release 0\.2\.0 .* ~scout$/);
+  });
+
   it('draws the last few done, what is under way, what waits, then the events that fit', () => {
     const out = paneRows({ rows, feed: [{ id: 'e', kind: 'issue', repo: 'o/r', at: T0, tags: ['opened'], text: 'issue #3 opened' }], now: T0 + 60_000, height: 40, cols: 80 }).map(text);
     expect(out).toEqual([
@@ -117,6 +123,19 @@ describe('agentRow', () => {
     expect(draw(release!, 60)).toBe('r#5316 cut the 8.0.2 rele…  #5320 dft  ◐  running  12m   48k');
     expect(draw(parser!, 60, 1).length).toBe(draw(parser!, 60).length - 2);
     expect(draw(parser!, 60, 1).indexOf('running')).toBe(draw(parser!, 60).indexOf('running') - 2);
+  });
+
+  it('marks inferred work in the shared columns and draws it dim', () => {
+    const guessed = release!.map((r) => ({ ...r, inferred: true as const }));
+    const l = agentLayout([guessed, parser!, step!], 100);
+    const r = agentRow({ rows: guessed, status: 'running', startTime: T0 - 12 * 60_000, tokenCount: 48_200, now: T0, depth: 0 }, l);
+    expect(text(r)).toMatch(/^~r#5316 cut the 8\.0\.2 release from main +#5320 dft  ◐  running  12m   48k$/);
+    expect(text(r).length).toBe(100);
+    expect(text(agentRow({ rows: parser!, status: 'running', startTime: T0 - 12 * 60_000, tokenCount: 48_200, now: T0, depth: 0 }, l))).toMatch(/^r#7 {5}parser/);
+    expect(r[0]).toMatchObject({ dim: true });
+    expect(r[0]?.bold).toBeUndefined();
+    const s = step!.map((x) => ({ ...x, inferred: true as const }));
+    expect(text(agentRow({ rows: s, status: 'running', startTime: T0, tokenCount: 0, now: T0, depth: 0 }, l))).toMatch(/^~8\.0\.2 release /);
   });
 
   it('closes its colors without a full reset, and links the reference', () => {
