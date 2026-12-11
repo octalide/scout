@@ -4,6 +4,7 @@
 
 - A small model (`haiku`, low effort) infers what an agent works on when no assignment, branch or description places it, from its description, progress summary, last tool calls and the open queue entries. It answers with an open entry, a short line when none fits, or nothing, and is asked only when the progress summary changes or a turn ends. The guess labels the agent's row and the pane's agent column, led by `~`, and never adds, starts or finishes an entry. Any other source replaces it.
 - `view rates` shows the calls and tokens inference spent this session. The `infer` option turns it off. It is on by default (#38).
+- A loop on the head branch of an open entry's PR works on that entry whatever the branch is named: its row names it, the pane lists it, and the entry starts (#38).
 
 ## 0.4.2
 

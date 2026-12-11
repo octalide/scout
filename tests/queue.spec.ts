@@ -108,12 +108,16 @@ describe('inference', () => {
     expect(rowsOf(q, forges(f), [named], [], g('c'))[0]?.guessed).toEqual([]);
   });
 
-  it('leaves a seat on an open entry\'s pr head to that entry', () => {
+  it('puts a seat on an open entry\'s pr head on that entry, in its row, the pane and reconcile, over a guess', () => {
     const fp = forge({ issues: [issue(8)], pulls: [pull(30, { head: 'parser-work', closes: [8] })] });
     const onHead = seat('parser-work', agent('d'));
+    const waiting = [entry('q1', { text: '8.0.2 release' }), entry('q2', { issue: { repo: 'o/r', number: 8 } })];
     const g = { d: { label: 'x', at: T0, entry: 'q1' } };
-    expect(settled(workOf(onHead, q, forges(fp), g))).toBe(true);
-    expect(rowsOf(q, forges(fp), [onHead], [], g).map((r) => [r.entry.id, r.loops.map((l) => l.id), r.guessed.map((l) => l.id)])).toEqual([['q1', [], []], ['q2', ['d'], []], ['q3', [], []]]);
+    expect(workOf(onHead, waiting, forges(fp), g)).toEqual({ held: [], issues: [{ repo: 'o/r', number: 8 }] });
+    expect(settled(workOf(onHead, waiting, forges(fp), g))).toBe(true);
+    expect(workTag(agentRows(onHead, waiting, forges(fp), [onHead], g))).toBe('o/r#8 issue 8');
+    expect(rowsOf(waiting, forges(fp), [onHead], [], g).map((r) => [r.entry.id, r.loops.map((l) => l.id), r.guessed.map((l) => l.id)])).toEqual([['q1', [], []], ['q2', ['d'], []]]);
+    expect(reconcile(waiting, [onHead], forges(fp), T0).map((e) => [e.id, stateOf(e)])).toEqual([['q1', 'queued'], ['q2', 'active']]);
   });
 
   it('drops an inferred entry once it finishes or leaves the queue, and never labels the main loop', () => {

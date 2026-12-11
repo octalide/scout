@@ -118,26 +118,31 @@ type Ref = { repo: RepoName; number: number };
 // agent id -> what a small model last read it as working on
 export type Guesses = Readonly<Record<string, Guess>>;
 
-// what a seat works on: the entries its agent was given, else the issue its branch names and the open issues its
-// agent's name or description names, else what a model inferred. an assignment is optional and, once made, outranks
+// what a seat works on: the entries its agent was given, else the issue its branch names, the open entries whose pr
+// head its branch is, and the open issues its agent's name or description names, else what a model inferred. an assignment is optional and, once made, outranks
 // what the agent was named for. an inference is advisory: it labels and never starts, and any other source replaces it
-export type Work = { held: Entry[]; issues: Ref[]; onPull?: true; guess?: { entry: Entry } | { text: string } };
+export type Work = { held: Entry[]; issues: Ref[]; guess?: { entry: Entry } | { text: string } };
 
 export function workOf(s: Seat, queue: readonly Entry[], forges: ReadonlyMap<RepoName, Forge>, guesses: Guesses = {}): Work {
   const held = heldBy(queue, s.loop.id);
   if (held.length) return { held, issues: [] };
   const issues = seatIssues(s, openIssue(forges));
-  // a branch that names no issue still places a seat when it is an open entry's pr head
-  const f = s.repo ? forges.get(s.repo) : undefined;
-  if (!issues.length && f && s.branch !== undefined && queue.some((e) => stateOf(e) !== 'done' && e.issue !== undefined && e.issue.repo === s.repo && pullFor(e.issue.number, f.pulls)?.head === s.branch)) return { held, issues, onPull: true };
+  for (const r of onHead(s, queue, forges)) if (!issues.some((x) => x.repo === r.repo && x.number === r.number)) issues.push(r);
   const g = issues.length || s.loop.id === undefined ? undefined : guesses[s.loop.id];
   // an inferred entry counts while it is open
   const entry = g?.entry !== undefined ? queue.find((e) => e.id === g.entry && stateOf(e) !== 'done') : undefined;
   return entry ? { held, issues, guess: { entry } } : g?.text ? { held, issues, guess: { text: g.text } } : { held, issues };
 }
 
+// the open entries whose pr's head branch a seat sits on, whatever the branch is named
+function onHead(s: Seat, queue: readonly Entry[], forges: ReadonlyMap<RepoName, Forge>): Ref[] {
+  const f = s.repo ? forges.get(s.repo) : undefined;
+  if (!f || s.branch === undefined) return [];
+  return queue.flatMap((e) => (stateOf(e) !== 'done' && e.issue !== undefined && e.issue.repo === s.repo && pullFor(e.issue.number, f.pulls)?.head === s.branch ? [e.issue] : []));
+}
+
 // whether a source above inference already says what a seat is on, so a model is not asked
-export const settled = (w: Work): boolean => w.held.length > 0 || w.issues.length > 0 || w.onPull === true;
+export const settled = (w: Work): boolean => w.held.length > 0 || w.issues.length > 0;
 
 // the rows an agent's work reads as: its held entries, else the entry of each issue it is on (the bare issue before the
 // queue holds one), else what was inferred, marked so
@@ -237,7 +242,7 @@ export function rowOf(entry: Entry, forges: ReadonlyMap<RepoName, Forge>, seats:
     const w = workOf(s, queue, forges, guesses);
     if (w.held.length) {
       if (w.held.some((h) => h.id === entry.id)) on.push(s);
-    } else if (i !== undefined && (w.issues.some((x) => x.repo === i.repo && x.number === i.number) || (s.repo === i.repo && s.branch !== undefined && s.branch === pull?.head))) on.push(s);
+    } else if (i !== undefined && w.issues.some((x) => x.repo === i.repo && x.number === i.number)) on.push(s);
     else if (w.guess && 'entry' in w.guess && w.guess.entry.id === entry.id) guessed.push(s.loop);
   }
   const last = [...feed].reverse().find((e) => eventFor(entry, pull, e));
