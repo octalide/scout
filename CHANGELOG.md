@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.1
+
+- A title row under the tab bar names the open tab in bold with what it holds, so the open tab reads at a glance (#34).
+
 ## 0.3.0
 
 - The pane has tabs: all, done, now, next, watching and events, each with its count, fixed at the top. Press one with a click, or with its digit while the pane has focus. Every tab but `all` lists every entry of its section in a part that scrolls, done and events newest first.

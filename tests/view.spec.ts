@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { rowsOf } from '../src/queue.ts';
-import { paneRows, statusText, tabCounts } from '../src/view.ts';
+import { paneRows, statusText, tabCounts, tabTitle } from '../src/view.ts';
 import type { Entry, Subscription } from '../src/types.ts';
 import { check, forge, issue, pull, run, T0 } from './fixtures.ts';
 
@@ -84,6 +84,10 @@ describe('paneRows', () => {
     expect(text(events[0] ?? [])).toBe(' 1m r event 29');
     expect(events[0]?.[0]?.url).toBe('https://x/29');
     expect(paneRows(input, 'watching').map(text)).toEqual(['nothing watched']);
+    expect(text(tabTitle(input, 'all'))).toBe('ALL  5 done · 1 now · 2 next · 0 watching · 30 events');
+    expect(text(tabTitle(input, 'events'))).toBe('EVENTS  30, newest first');
+    expect(text(tabTitle(input, 'now'))).toBe('NOW  1 under way · 1 ci running');
+    expect(text(tabTitle(input, 'next'))).toBe('NEXT  2');
     expect(paneRows({ ...input, height: 24 }).map(text).find((x) => x.startsWith('EVENTS'))).toBe('EVENTS ›');
   });
 

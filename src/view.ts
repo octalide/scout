@@ -200,6 +200,24 @@ function nowHeading(active: readonly EntryRow[]): Row {
   ]);
 }
 
+// the row held under the tab bar that names the open tab and what it holds
+export function tabTitle(p: PaneInput, tab: Tab): Row {
+  const s = sectionsOf(p);
+  const n = tabCounts(p);
+  const dim = (text: string): Segment => ({ text, dim: true });
+  switch (tab) {
+    case 'all':
+      return [{ text: 'ALL', bold: true }, dim(`  ${n.done} done · ${n.now} now · ${n.next} next · ${n.watching} watching · ${n.events} events`)];
+    case 'now':
+      return nowHeading(s.active).map(({ to: _, ...g }) => g);
+    case 'done':
+    case 'events':
+      return [{ text: tab.toUpperCase(), bold: true }, dim(`  ${n[tab]}${n[tab] ? ', newest first' : ''}`)];
+    default:
+      return [{ text: tab.toUpperCase(), bold: true }, dim(`  ${n[tab]}`)];
+  }
+}
+
 function problemRows(p: PaneInput): Row[] {
   const out: Row[] = [];
   if (p.failing) out.push([{ text: p.failing, color: 'red' }]);
@@ -223,7 +241,7 @@ export function paneRows(p: PaneInput, tab: Tab = 'all'): Row[] {
     case 'now': {
       if (!s.active.length) return [...out, [{ text: 'nothing under way', dim: true }]];
       const l = layoutOf(s.active, s.owners, p.cols);
-      return [...out, nowHeading(s.active), headerRow(l), ...s.active.flatMap((r) => activeRows(r, s.owners, l))];
+      return [...out, headerRow(l), ...s.active.flatMap((r) => activeRows(r, s.owners, l))];
     }
     case 'next': {
       if (!s.queued.length) return [...out, [{ text: 'nothing waiting', dim: true }]];
