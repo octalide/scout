@@ -1,6 +1,6 @@
 import { isDone, isPassing, verdictOf } from './checks.ts';
 import { describeScope } from './scope.ts';
-import type { Check, Issue, Job, Pull, Run, ScoutEvent, Spend, Subscription } from './types.ts';
+import type { Check, Issue, Job, Pull, Run, ScoutEvent, Spend, Spends, Subscription } from './types.ts';
 import { conditionText, type EntryRow, entryName } from './queue.ts';
 import type { Loop } from './work.ts';
 
@@ -77,6 +77,7 @@ export function entryLine(row: EntryRow, now: number): string {
     pull ? `pr #${pull.number} ${pull.state === 'open' ? (pull.draft ? 'draft' : 'ready') : pull.state}` : '',
     pull?.state === 'open' ? checkSummary(row.checks) : '',
     e.note ?? '',
+    e.inferred ? `${INFERRED} inferred from a loop's work` : '',
   ].filter(Boolean);
   const jobs = row.state === 'done' ? '' : row.jobs.map((j) => `\n    ${jobLine(j)}`).join('');
   const last = row.last && row.state !== 'done' ? `\n  last: ${row.last.text} · ${ago(row.last.at, now)} ago` : '';
@@ -116,10 +117,12 @@ export function subscriptionLine(s: Subscription, now: number): string {
   return `${s.id} ${describeScope(s)} · ci ${s.ci}${s.tags ? ` · tags ${s.tags.join(',')}` : ''}${s.bots ? ' · bots' : ''}${s.sha ? ` · head ${s.sha.slice(0, 7)}` : ''}${until} · to ${s.agent ? `agent ${s.agent}` : 'main'} · ${ago(s.createdAt, now)} old`;
 }
 
-// what inferring agents' work has spent this session
-export function spendLine(s: Spend | undefined): string {
-  if (!s) return 'inference: off';
-  return `inference: ${s.calls} call${s.calls === 1 ? '' : 's'}, ${tokens(s.input)} in, ${tokens(s.output)} out`;
+// a spend in calls and tokens
+export const spendText = (s: Spend): string => `${s.calls} call${s.calls === 1 ? '' : 's'}, ${tokens(s.input)} in, ${tokens(s.output)} out`;
+
+// what the small model has spent this session, following the main loop and the subagents
+export function spendLines(s: Spends | undefined): string[] {
+  return s ? [`inference, main loop: ${spendText(s.main)}`, `inference, subagents: ${spendText(s.agents)}`] : ['inference: off'];
 }
 
 export function eventLine(e: ScoutEvent, now: number): string {

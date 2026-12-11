@@ -6,14 +6,14 @@ import { busy, RepoPoller } from '../src/poller.ts';
 import { repoOfRemote } from '../src/repo.ts';
 import { describeScope } from '../src/scope.ts';
 import { TOOLS, type ToolEnv } from '../src/tools.ts';
-import { agentLayout, agentRow, ansi, paneRows, type Row, statusText, type Tab, TABS, tabCounts, tabTitle } from '../src/view.ts';
-import { agentRows, pinnedOf, reconcile, reposOf, rowsOf, settled, workOf } from '../src/queue.ts';
-import type { Entry, Forge, Guess, Letter, RepoName, ScoutEvent, Spend, Subscription } from '../src/types.ts';
-import { choicesOf, MAX_TOKENS, MESSAGES_READ, MODEL, NO_SPEND, parseReply, promptOf, SYSTEM, spent, TIMEOUT_MS, toolLine } from '../src/infer.ts';
+import { agentLayout, agentRow, ansi, paneRows, type Row, statusText, type Tab, TABS, tabCounts, tabTitle, trackerRow } from '../src/view.ts';
+import { agentRows, applyChanges, pinnedOf, reconcile, reposOf, rowsOf, settled, workOf } from '../src/queue.ts';
+import type { Entry, Forge, Guess, Letter, RepoName, ScoutEvent, Spends, Subscription, Tracker } from '../src/types.ts';
+import { choicesOf, MAIN, MAX_TOKENS, MESSAGES_FIRST, MODEL, NO_SPENDS, parseReply, promptOf, SYSTEM, spent, TIMEOUT_MS, TRACK_EVERY, total, transcriptLines } from '../src/infer.ts';
 import { endedBy, expired, matches, retiredBy } from '../src/watch.ts';
 import { afterPoll, pollProblems, type Schedule } from '../src/schedule.ts';
-import { workTag } from '../src/format.ts';
-import { isLive, type Seat } from '../src/work.ts';
+import { loopName, workTag } from '../src/format.ts';
+import { isLive, loopKey, type Seat } from '../src/work.ts';
 
 type $ = EngineInterface;
 
@@ -25,6 +25,8 @@ const STALL_MS = 60 * 60_000;
 const FEED_MAX = 200;
 // an agent row's width where the surface measures none
 const ROW_COLS = 100;
+// the changes loops undid that the tracker remembers not to make again
+const REVERTED_KEPT = 200;
 // the branches a whole-repository subscription hears failed runs on, besides the default branch
 const LASTING = ['main', 'master', 'dev'];
 
@@ -37,7 +39,8 @@ const lettersAtom = atom({ plugin: 'scout', key: 'letters' } as const, [] as Let
 const stampAtom = atom({ plugin: 'scout', key: 'stamp' } as const, 0);
 const tabAtom = atom({ plugin: 'scout', key: 'tab' } as const, 'all' as Tab);
 const guessesAtom = atom({ plugin: 'scout', key: 'guesses' } as const, {} as Record<string, Guess>, { shape: 'guesses-1' });
-const spendAtom = atom({ plugin: 'scout', key: 'spend' } as const, NO_SPEND as Spend, { shape: 'spend-1' });
+const spendAtom = atom({ plugin: 'scout', key: 'spend' } as const, NO_SPENDS as Spends, { shape: 'spend-2' });
+const trackerAtom = atom({ plugin: 'scout', key: 'tracker' } as const, { cursors: {}, reverted: [] } as Tracker, { shape: 'tracker-1' });
 const forgeFamily = atom({ plugin: 'scout', key: 'forge' } as const, null as Forge | null, { shape: 'forge-1' });
 
 // what one load of the module holds in memory: the client, its pollers and where each loop sits. everything that must
@@ -58,11 +61,15 @@ type Runtime = {
   pending: ScoutEvent[];
   ticking: boolean;
   timers: { cancel: () => void }[];
-  // whether a small model infers what unattributed agents work on (the manifest's infer option)
+  // whether a small model labels what unattributed agents work on (the infer option), and keeps the queue current from
+  // every loop's work (the track option)
   infer: boolean;
-  // agents with an inference in flight, and those asked about again while it was
+  track: boolean;
+  // loops (agent id, or main) with a read in flight, those asked about again while it was, and tool calls since each
+  // was last read
   inferring: Set<string>;
   again: Set<string>;
+  calls: Map<string, number>;
 };
 
 let rt: Runtime | undefined;
@@ -165,61 +172,93 @@ function endedEvent(s: Subscription, line: string, now: number): ScoutEvent {
   return { id: `${s.id}:ended`, kind, repo: s.repo, at: now, tags: ['ended'], text: `watch ${s.id} on ${describeScope(s)} ended: ${line}` };
 }
 
-// an agent's work inferred by a small model, one call at a time per agent; asked again while in flight, it runs once
-// more after
-async function infer($: $, r: Runtime, id: string): Promise<void> {
-  if (r.inferring.has(id)) return void r.again.add(id);
-  r.inferring.add(id);
+// one loop (agent id, or main) read by the small model, one read at a time; asked again while one is in flight, it
+// reads once more after
+async function follow($: $, r: Runtime, key: string): Promise<void> {
+  if (r.inferring.has(key)) return void r.again.add(key);
+  r.inferring.add(key);
+  await update($, stampAtom, (n) => n + 1);
   try {
     do {
-      r.again.delete(id);
-      await inferOnce($, r, id);
-    } while (r.again.has(id));
+      r.again.delete(key);
+      await readLoop($, r, key);
+    } while (r.again.has(key));
   } catch (e) {
-    $.ui.log(`scout: inferring ${id} failed: ${(e as Error).message}`, { to: 'debug' });
+    $.ui.log(`scout: reading ${key} failed: ${(e as Error).message}`, { to: 'debug' });
   } finally {
-    r.inferring.delete(id);
+    r.inferring.delete(key);
+    await update($, stampAtom, (n) => n + 1);
   }
 }
 
-async function inferOnce($: $, r: Runtime, id: string): Promise<void> {
-  const info = (await $.agent.list()).find((a) => a.id === id);
-  const at = r.seats.find((s) => s.loop.id === id);
-  if (!info || !at) return;
-  const seat: Seat = { ...at, loop: { ...at.loop, description: info.description, status: info.status, label: info.label } };
+// what a loop did since it was last read, as the small model reads it: what it is on, for a label where nothing else
+// places it, and the queue changes its work shows, made where the loop did not make them
+async function readLoop($: $, r: Runtime, key: string): Promise<void> {
+  r.calls.set(key, 0);
+  const sub = key !== MAIN;
+  const info = sub ? (await $.agent.list()).find((a) => a.id === key) : undefined;
+  const at = r.seats.find((s) => loopKey(s.loop) === key);
+  if (!at || (sub && !info)) return;
+  const seat: Seat = info ? { ...at, loop: { ...at.loop, description: info.description, status: info.status, label: info.label } } : at;
   const queue = await read($, queueAtom);
-  if (settled(workOf(seat, queue, r.forges))) return;
+  const labels = r.infer && !settled(workOf(seat, queue, r.forges));
+  if (!labels && !r.track) return;
+  const who = sub ? { agentId: key } : {};
+  const cursor = (await read($, trackerAtom)).cursors[key];
+  let got = await $.session.messages(cursor === undefined ? { ...who, last: MESSAGES_FIRST } : { ...who, after: cursor }).catch(() => undefined);
+  // a cursor a compaction took away starts over from the newest
+  if (got && 'deny' in got && cursor !== undefined) got = await $.session.messages({ ...who, last: MESSAGES_FIRST }).catch(() => undefined);
+  if (!got || 'deny' in got) return;
+  const lines = transcriptLines(got);
+  const newest = got.at(-1)?.uuid;
+  if (newest) await update($, trackerAtom, (t) => ({ ...t, cursors: { ...t.cursors, [key]: newest } }));
+  const prev = (await read($, guessesAtom))[key];
+  // a subagent whose progress summary moved is news for its label, whatever it said
+  const moved = labels && sub && (prev?.label ?? seat.loop.description) !== seat.loop.label;
+  if (!lines.length && !moved) return;
   const choices = choicesOf(rowsOf(queue, r.forges, r.seats, []));
-  const recent = await $.session.messages({ agentId: id, last: MESSAGES_READ }).catch(() => undefined);
-  const tools = recent && !('deny' in recent) ? recent.flatMap((m) => m.toolUses.map((t) => toolLine(t.tool, t.input))) : [];
   const res = await $.model
-    .complete({ model: MODEL, system: SYSTEM, prompt: promptOf({ loop: seat.loop, tools, choices }), effort: 'low', maxTokens: MAX_TOKENS, timeoutMs: TIMEOUT_MS })
+    .complete({ model: MODEL, system: SYSTEM, prompt: promptOf({ loop: seat.loop, lines, choices }), effort: 'low', maxTokens: MAX_TOKENS, timeoutMs: TIMEOUT_MS })
     .catch((e: Error) => void $.ui.log(`scout: inference refused: ${e.message}`, { to: 'debug' }));
-  if (res) await update($, spendAtom, (s) => spent(s, res.usage));
+  if (res) await update($, spendAtom, (s) => (sub ? { ...s, agents: spent(s.agents, res.usage) } : { ...s, main: spent(s.main, res.usage) }));
+  const reading = res?.isAnswered ? parseReply(res.text, choices, at.repo ?? r.seats.find((x) => x.loop.id === undefined)?.repo) : undefined;
   const now = await $.clock.now();
-  // every attempt is kept with the summary it read, so that summary is not asked about again; a call without an answer
+  // every read is kept with the summary it saw, so that summary is not asked about again; a call without an answer
   // keeps what was inferred before
-  await update($, guessesAtom, (cur) => {
-    const prev = cur[id];
-    const got = res?.isAnswered ? parseReply(res.text, new Set(choices.map((c) => c.id))) : { ...(prev?.entry ? { entry: prev.entry } : {}), ...(prev?.text ? { text: prev.text } : {}) };
-    return { ...cur, [id]: { label: info.label, at: now, ...got } };
-  });
-  await update($, stampAtom, (n) => n + 1);
+  if (labels) {
+    const on = reading ? (reading.on ? ('entry' in reading.on ? { entry: reading.on.entry } : { text: reading.on.text }) : {}) : { ...(prev?.entry ? { entry: prev.entry } : {}), ...(prev?.text ? { text: prev.text } : {}) };
+    await update($, guessesAtom, (cur) => ({ ...cur, [key]: { label: seat.loop.label ?? '', at: now, ...on } }));
+  }
+  if (r.track && reading?.changes.length) {
+    const reverted = new Set((await read($, trackerAtom)).reverted);
+    let made: string[] = [];
+    await update($, queueAtom, (q) => {
+      const out = applyChanges(q, reading.changes, reverted, r.forges, now);
+      made = out.made;
+      return out.queue;
+    }, { lasts: 'transcript' });
+    if (made.length) {
+      const text = `${loopName(seat.loop)}: ${made.join(', ')}`;
+      await update($, trackerAtom, (t) => ({ ...t, last: { at: now, text } }));
+      $.ui.log(`scout: tracked ${text}`, { to: 'debug' });
+    }
+  }
 }
 
-// inferences kept only for agents no other source places, and asked for an agent whose progress summary moved since
-// its last one (an agent with no summary yet reads as its description). a turn's end asks too, from its own hook
+// inferences kept only for loops no other source places, and a read asked for a subagent whose progress summary moved
+// since its last one (an agent with no summary yet reads as its description). turn ends and tool calls ask from their
+// own hooks
 async function inferences($: $, r: Runtime, queue: readonly Entry[]): Promise<void> {
   const guesses = await read($, guessesAtom);
   const open = new Set<string>();
   for (const s of r.seats) {
-    const id = s.loop.id;
-    if (id === undefined || settled(workOf(s, queue, r.forges))) continue;
-    open.add(id);
-    const g = guesses[id];
-    if (r.infer && isLive(s.loop) && !r.inferring.has(id) && (g?.label ?? s.loop.description) !== s.loop.label) void infer($, r, id);
+    if (settled(workOf(s, queue, r.forges))) continue;
+    const key = loopKey(s.loop);
+    open.add(key);
+    const g = guesses[key];
+    if (r.infer && s.loop.id !== undefined && isLive(s.loop) && !r.inferring.has(key) && (g?.label ?? s.loop.description) !== s.loop.label) void follow($, r, key);
   }
-  if (Object.keys(guesses).some((id) => !open.has(id))) await update($, guessesAtom, (cur) => Object.fromEntries(Object.entries(cur).filter(([id]) => open.has(id))));
+  if (Object.keys(guesses).some((k) => !open.has(k))) await update($, guessesAtom, (cur) => Object.fromEntries(Object.entries(cur).filter(([k]) => open.has(k))));
 }
 
 // one pass: where the loops sit, which repositories are due, what they told and to whom, and the queue that follows
@@ -278,7 +317,8 @@ function toolEnv($: $, r: Runtime, now: number): ToolEnv {
     feed: () => read($, feedAtom),
     id: () => `w${crypto.randomUUID().slice(0, 6)}`,
     agents: async () => (await $.agent.list()).map((a) => ({ id: a.id, ...(a.name ? { name: a.name } : {}), status: a.status })),
-    spend: async () => (r.infer ? read($, spendAtom) : undefined),
+    spends: async () => (r.infer || r.track ? read($, spendAtom) : undefined),
+    revert: async (keys) => void (await update($, trackerAtom, (t) => ({ ...t, reverted: [...t.reverted.filter((k) => !keys.includes(k)), ...keys].slice(-REVERTED_KEPT) }))),
   };
 }
 
@@ -311,7 +351,7 @@ function drawRow($: $, e: Parameters<$['ui']['resolve']>[0], row: Row, key: stri
 }
 
 // the pane: the tab bar, a rule and the open tab's title held at the top, and the tab's rows in the part that scrolls
-function drawPane($: $, e: Parameters<$['ui']['resolve']>[0], tab: Tab, counts: Record<Exclude<Tab, 'all'>, number>, title: Row, rows: Row[], cols: number) {
+function drawPane($: $, e: Parameters<$['ui']['resolve']>[0], tab: Tab, counts: Record<Exclude<Tab, 'all'>, number>, title: Row, rows: Row[], footer: Row, cols: number) {
   const { Box, Button, Text } = $.ui.resolve(e);
   return (
     <Box flexDirection="column">
@@ -329,18 +369,20 @@ function drawPane($: $, e: Parameters<$['ui']['resolve']>[0], tab: Tab, counts: 
       <Box flexDirection="column" overflowY="scroll">
         {rows.map((row, k) => drawRow($, e, row, `${tab}:${k}`))}
       </Box>
+      {drawRow($, e, footer, 'tracker')}
     </Box>
   );
 }
 
 export const register: Register = (on, options) => {
   const inferOn = options.infer !== false;
+  const trackOn = options.track !== false;
 
   on('session.start', async ($, e, next) => {
     const started = await next(e);
     rt?.timers.forEach((t) => t.cancel());
     rt?.mailbox.stop();
-    const r: Runtime = { gh: client($), pollers: new Map(), schedule: new Map(), remotes: new Map(), seats: [], forges: new Map(), mailbox: mailbox($), inflight: new Map(), pending: [], ticking: false, timers: [], infer: inferOn, inferring: new Set(), again: new Set() };
+    const r: Runtime = { gh: client($), pollers: new Map(), schedule: new Map(), remotes: new Map(), seats: [], forges: new Map(), mailbox: mailbox($), inflight: new Map(), pending: [], ticking: false, timers: [], infer: inferOn, track: trackOn, inferring: new Set(), again: new Set(), calls: new Map() };
     rt = r;
     await r.mailbox.restore(await read($, lettersAtom));
     for (const t of TOOLS) await $.tool.register({ name: t.name, description: t.description, inputSchema: t.inputSchema, ...t.placement });
@@ -361,10 +403,14 @@ export const register: Register = (on, options) => {
     return out;
   });
 
-  // outermost on every tool: events waiting for the calling loop ride the result
+  // outermost on every tool: events waiting for the calling loop ride the result, and a long turn is read every few calls
   on('tool.call', async ($, e, next) => {
     const out = await next(e);
     if (!rt || out.deny !== undefined) return out;
+    const key = e.agentId ?? MAIN;
+    const n = (rt.calls.get(key) ?? 0) + 1;
+    rt.calls.set(key, n);
+    if (rt.track && n >= TRACK_EVERY) void follow($, rt, key);
     const text = await rt.mailbox.attach(e.agentId).catch(() => undefined);
     return text === undefined ? out : { ...out, context: [...(out.context ?? []), text] };
   }).catch(($, e, next) => next(e));
@@ -415,8 +461,11 @@ export const register: Register = (on, options) => {
     const subs = await read($, subsAtom);
     const problems = pollProblems(r.schedule, reposOf(queue, subs.map((s) => s.repo), r.seats));
     const tab = await read($, tabAtom);
-    const input = { rows: rowsOf(queue, r.forges, r.seats, feed, await read($, guessesAtom)), feed, subs, now: await $.clock.now(), height: Math.max(8, e.props.scroll.bodyRows - 4), cols: e.props.bodyColumns, ...problems };
-    return drawPane($, e, tab, tabCounts(input), tabTitle(input, tab), paneRows(input, tab), e.props.bodyColumns);
+    const input = { rows: rowsOf(queue, r.forges, r.seats, feed, await read($, guessesAtom)), feed, subs, now: await $.clock.now(), height: Math.max(8, e.props.scroll.bodyRows - 5), cols: e.props.bodyColumns, ...problems };
+    const tracker = await read($, trackerAtom);
+    const reading = [...r.inferring].map((k) => (k === MAIN ? 'main' : loopName(r.seats.find((x) => x.loop.id === k)?.loop ?? { id: k, description: k, status: '' })));
+    const footer = trackerRow({ on: r.infer || r.track, reading, ...(tracker.last ? { last: tracker.last } : {}), spend: total(await read($, spendAtom)), now: input.now });
+    return drawPane($, e, tab, tabCounts(input), tabTitle(input, tab), paneRows(input, tab), footer, e.props.bodyColumns);
   });
 
   on('command.run', { command: PLUGIN }, async ($) => {
@@ -433,10 +482,8 @@ export const register: Register = (on, options) => {
     const out = await next(e);
     if (rt) {
       if (e.agentId === undefined) await rt.mailbox.turnEnded();
-      else {
-        await rt.mailbox.agentEnded(e.agentId);
-        if (rt.infer) void infer($, rt, e.agentId);
-      }
+      else await rt.mailbox.agentEnded(e.agentId);
+      if (rt.infer || rt.track) void follow($, rt, e.agentId ?? MAIN);
     }
     return out;
   });

@@ -20,6 +20,8 @@ export type {
   ScoutRun as Run,
   ScoutScope as Scope,
   ScoutSpend as Spend,
+  ScoutSpends as Spends,
+  ScoutTracker as Tracker,
   ScoutStep as Step,
   ScoutSubscription as Subscription,
   ScoutUntil as Until,

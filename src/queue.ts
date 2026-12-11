@@ -2,7 +2,7 @@ import { isDone, isPassing, verdictOf } from './checks.ts';
 import { isRepoName } from './repo.ts';
 import type { Check, Condition, Entry, Forge, Guess, Issue, Job, Pull, RepoName, ScoutEvent, Verdict } from './types.ts';
 import { globMatch } from './watch.ts';
-import { isLive, issueOfBranch, type Loop, namedRefs, pullFor, type Seat, seatIssues } from './work.ts';
+import { isLive, issueOfBranch, type Loop, loopKey, namedRefs, pullFor, type Seat, seatIssues } from './work.ts';
 
 // done entries kept for the conversation, the oldest dropped past this
 export const DONE_KEPT = 200;
@@ -128,7 +128,7 @@ export function workOf(s: Seat, queue: readonly Entry[], forges: ReadonlyMap<Rep
   if (held.length) return { held, issues: [] };
   const issues = seatIssues(s, openIssue(forges));
   for (const r of onHead(s, queue, forges)) if (!issues.some((x) => x.repo === r.repo && x.number === r.number)) issues.push(r);
-  const g = issues.length || s.loop.id === undefined ? undefined : guesses[s.loop.id];
+  const g = issues.length ? undefined : guesses[loopKey(s.loop)];
   // an inferred entry counts while it is open
   const entry = g?.entry !== undefined ? queue.find((e) => e.id === g.entry && stateOf(e) !== 'done') : undefined;
   return entry ? { held, issues, guess: { entry } } : g?.text ? { held, issues, guess: { text: g.text } } : { held, issues };
@@ -154,6 +154,57 @@ export function agentRows(s: Seat, queue: readonly Entry[], forges: ReadonlyMap<
   }
   const entries = w.held.length ? w.held : w.issues.map((i) => queue.find((e) => stateOf(e) !== 'done' && e.issue?.repo === i.repo && e.issue.number === i.number) ?? { id: '', issue: i, source: 'loop' as const, addedAt: 0 });
   return entries.map((e) => rowOf(e, forges, seats, [], queue, guesses));
+}
+
+// a change the tracker read from a loop's work, as the key a loop's undo of it is kept under
+export type Change = { kind: 'start'; id: string } | { kind: 'done'; id: string } | { kind: 'add'; text: string } | { kind: 'add'; issue: Ref };
+
+export function changeKey(c: Change): string {
+  if (c.kind !== 'add') return `${c.kind} ${c.id}`;
+  return 'issue' in c ? `add ${c.issue.repo}#${c.issue.number}` : `add ${c.text.toLowerCase()}`;
+}
+
+// the key an inferred entry's undo or removal is kept under: what the tracker did to it last
+export function revertKey(e: Entry): string | undefined {
+  if (!e.inferred) return undefined;
+  if (e.source === 'model') return changeKey(e.issue ? { kind: 'add', issue: e.issue } : { kind: 'add', text: e.text ?? '' });
+  return changeKey({ kind: e.doneBy === 'inferred' ? 'done' : 'start', id: e.id });
+}
+
+// the queue with the tracker's changes made, each only where it still fits the entry as it stands now and a loop has not
+// undone it before, and a line for each made
+export function applyChanges(queue: readonly Entry[], changes: readonly Change[], reverted: ReadonlySet<string>, forges: ReadonlyMap<RepoName, Forge>, now: number): { queue: Entry[]; made: string[] } {
+  let out = [...queue];
+  const made: string[] = [];
+  for (const c of changes) {
+    if (reverted.has(changeKey(c))) continue;
+    if (c.kind === 'add') {
+      if ('issue' in c) {
+        const i = c.issue;
+        if (issueIn(forges, i)?.state !== 'open' || out.some((e) => e.issue?.repo === i.repo && e.issue.number === i.number && stateOf(e) !== 'done')) continue;
+        const e: Entry = { id: nextId(out), issue: i, source: 'model', inferred: true, addedAt: now, startedAt: now };
+        out = [...out, e];
+        made.push(`added ${e.id} ${entryName(e)}`);
+      } else {
+        const t = c.text.toLowerCase();
+        if (out.some((e) => (e.text ?? '').toLowerCase() === t)) continue;
+        const e: Entry = { id: nextId(out), text: c.text, source: 'model', inferred: true, addedAt: now, startedAt: now };
+        out = [...out, e];
+        made.push(`added ${e.id} ${c.text}`);
+      }
+      continue;
+    }
+    const e = out.find((x) => x.id === c.id);
+    if (!e) continue;
+    if (c.kind === 'start' && stateOf(e) === 'queued') {
+      out = out.map((x) => (x === e ? { ...x, startedAt: now, inferred: true as const } : x));
+      made.push(`started ${e.id} ${entryName(e)}`);
+    } else if (c.kind === 'done' && stateOf(e) !== 'done' && !e.issue && !e.when) {
+      out = out.map((x) => (x === e ? { ...x, startedAt: x.startedAt ?? now, doneAt: now, doneBy: 'inferred' as const, inferred: true as const } : x));
+      made.push(`done ${e.id} ${entryName(e)}`);
+    }
+  }
+  return { queue: out, made };
 }
 
 // what the forge says finished an open entry, and when

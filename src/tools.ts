@@ -1,12 +1,12 @@
 import { isDone, isPassing, verdictOf } from './checks.ts';
 import { fromJobs, type RestJobs } from './forge.ts';
-import { checkSummary, entryLine, eventLine, issueLine, jobLine, pullLine, queueText, runLine, spendLine, subscriptionLine } from './format.ts';
+import { checkSummary, entryLine, eventLine, issueLine, jobLine, pullLine, queueText, runLine, spendLines, subscriptionLine } from './format.ts';
 import type { GitHub } from './github.ts';
 import { trimLog } from './log.ts';
-import { assign, type EntryRow, entryName, findEntry, nextId, parseCondition, parseIssue, type Place, place, stateOf } from './queue.ts';
+import { assign, type EntryRow, entryName, findEntry, revertKey, nextId, parseCondition, parseIssue, type Place, place, stateOf } from './queue.ts';
 import { isRepoName, itemKey } from './repo.ts';
 import { parseScope } from './scope.ts';
-import type { CiFilter, Entry, Forge, RepoName, ScoutEvent, Spend, Subscription, Until } from './types.ts';
+import type { CiFilter, Entry, Forge, RepoName, ScoutEvent, Spends, Subscription, Until } from './types.ts';
 import { endedBy } from './watch.ts';
 import { isLiveStatus, pullFor } from './work.ts';
 
@@ -27,8 +27,10 @@ export type ToolEnv = {
   id: () => string;
   // the session's agents, as the engine lists them
   agents: () => Promise<{ id: string; name?: string; status: string }[]>;
-  // what inferring agents' work has spent, undefined when it is turned off
-  spend: () => Promise<Spend | undefined>;
+  // what the small model has spent, undefined when it is turned off
+  spends: () => Promise<Spends | undefined>;
+  // changes of the tracker's that a loop undid, so it does not make them again
+  revert: (keys: readonly string[]) => Promise<void>;
 };
 
 // one tool the model calls as mcp__scout__<name>; agent is the calling loop, undefined for the main loop
@@ -168,42 +170,56 @@ const queue: Tool = {
       return said;
     }
     const taker = action === 'start' ? await takerOf(env, input.agent, caller) : undefined;
+    let undone: string[] = [];
     await env.setQueue((q) => {
       const named = items.map((i) => {
         const e = findEntry(q, i, home);
         if (!e) throw new Error(`no entry ${i}`);
         return e;
       });
+      if (action === 'undo' || action === 'remove') undone = named.map(revertKey).filter((k): k is string => k !== undefined);
+      const out = act(action, q, named, { now, taker, at: () => placeOf(str(input.at), q, home) });
+      said = out.said;
+      // a loop's own call on an entry settles it: the tracker's mark goes
       const ids = new Set(named.map((e) => e.id));
-      const list = named.map((e) => `${e.id} ${entryName(e)}`).join(', ');
-      switch (action) {
-        case 'move':
-          said = `moved ${list}`;
-          return place(q, named, placeOf(str(input.at), q, home));
-        case 'remove':
-          said = `removed ${list}`;
-          return q.filter((e) => !ids.has(e.id));
-        case 'start': {
-          said = `started ${list}${taker ? ` for agent ${taker}` : ''}`;
-          const started = q.map((e) => (ids.has(e.id) && e.startedAt === undefined ? { ...e, startedAt: now } : e));
-          return taker ? assign(started, ids, taker) : started;
-        }
-        case 'done':
-          said = `done ${list}`;
-          return q.map((e) => (ids.has(e.id) && e.doneAt === undefined ? { ...e, startedAt: e.startedAt ?? now, doneAt: now, doneBy: 'marked' as const } : e));
-        case 'undo':
-          said = `back to waiting: ${list}`;
-          return q.map((e) => {
-            if (!ids.has(e.id)) return e;
-            const { startedAt: _s, doneAt: _d, doneBy: _b, agents: _a, ...rest } = e;
-            return rest;
-          });
-      }
-      return q;
+      return out.queue.map((e) => (ids.has(e.id) && e.inferred ? withoutMark(e) : e));
     });
+    if (undone.length) await env.revert(undone);
     return said;
   },
 };
+
+// one queue action on the entries a call named, and what it says it did
+function act(action: Exclude<(typeof ACTIONS)[number], 'add' | 'clear'>, q: Entry[], named: Entry[], o: { now: number; taker: string | undefined; at: () => Place }): { queue: Entry[]; said: string } {
+  const ids = new Set(named.map((e) => e.id));
+  const list = named.map((e) => `${e.id} ${entryName(e)}`).join(', ');
+  switch (action) {
+    case 'move':
+      return { queue: place(q, named, o.at()), said: `moved ${list}` };
+    case 'remove':
+      return { queue: q.filter((e) => !ids.has(e.id)), said: `removed ${list}` };
+    case 'start': {
+      const started = q.map((e) => (ids.has(e.id) && e.startedAt === undefined ? { ...e, startedAt: o.now } : e));
+      return { queue: o.taker ? assign(started, ids, o.taker) : started, said: `started ${list}${o.taker ? ` for agent ${o.taker}` : ''}` };
+    }
+    case 'done':
+      return { queue: q.map((e) => (ids.has(e.id) && e.doneAt === undefined ? { ...e, startedAt: e.startedAt ?? o.now, doneAt: o.now, doneBy: 'marked' as const } : e)), said: `done ${list}` };
+    case 'undo':
+      return {
+        queue: q.map((e) => {
+          if (!ids.has(e.id)) return e;
+          const { startedAt: _s, doneAt: _d, doneBy: _b, agents: _a, ...rest } = e;
+          return rest;
+        }),
+        said: `back to waiting: ${list}`,
+      };
+  }
+}
+
+function withoutMark(e: Entry): Entry {
+  const { inferred: _, ...rest } = e;
+  return rest;
+}
 
 const watch: Tool = {
   name: 'watch',
@@ -287,7 +303,7 @@ const view: Tool = {
       }
       case 'rates': {
         const pools = Object.entries(env.gh.rates).map(([pool, r]) => `${pool}: ${r.remaining}/${r.limit}, resets in ${Math.max(0, Math.round((r.resetAt - now) / 60_000))}m`);
-        return [...(pools.length ? pools : ['no requests yet']), spendLine(await env.spend())].join('\n');
+        return [...(pools.length ? pools : ['no requests yet']), ...spendLines(await env.spends())].join('\n');
       }
     }
     const repo = repoOf(env, input.repo);

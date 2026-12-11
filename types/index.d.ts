@@ -168,15 +168,18 @@ export type ScoutEntry = {
   text?: string;
   when?: ScoutCondition;
   note?: string;
-  // queue: the queue tool put it there; loop: a loop took up the issue first, on its branch or named for it
-  source: 'queue' | 'loop';
+  // queue: the queue tool put it there; loop: a loop took up the issue first, on its branch or named for it; model: the
+  // tracker read it from a loop's work
+  source: 'queue' | 'loop' | 'model';
+  // its latest change was the tracker's inference, until a queue call on it says otherwise
+  inferred?: true;
   // the agent ids queue start gave it to; an agent holds one entry at most, the one it was last given
   agents?: string[];
   addedAt: number;
   startedAt?: number;
   doneAt?: number;
   // what finished it: closed, merged, released, or marked by the queue tool
-  doneBy?: 'closed' | 'merged' | 'released' | 'marked';
+  doneBy?: 'closed' | 'merged' | 'released' | 'marked' | 'inferred';
 };
 
 export type ScoutEventKind = 'issue' | 'pr' | 'ci' | 'release';
@@ -212,6 +215,13 @@ export type ScoutGuess = { label: string; at: number; entry?: string; text?: str
 // what inference has spent this session, in calls and tokens
 export type ScoutSpend = { calls: number; input: number; output: number };
 
+// the same, split between following the main loop and the subagents
+export type ScoutSpends = { main: ScoutSpend; agents: ScoutSpend };
+
+// what the tracker keeps between calls: where it last read each loop (agent id, or main), the changes loops undid that it
+// must not make again, and its latest change
+export type ScoutTracker = { cursors: Record<string, string>; reverted: string[]; last?: { at: number; text: string } };
+
 declare module 'claude-code' {
   interface PluginState {
     scout: {
@@ -224,7 +234,8 @@ declare module 'claude-code' {
       letters: Shaped<ScoutLetter[]>;
       // agent id -> its latest inferred work, advisory and below every other source
       guesses: Shaped<Record<string, ScoutGuess>>;
-      spend: Shaped<ScoutSpend>;
+      spend: Shaped<ScoutSpends>;
+      tracker: Shaped<ScoutTracker>;
       // the pane's tab: the overview or one section with every entry
       tab: 'all' | 'done' | 'now' | 'next' | 'watching' | 'events';
       // bumped as scout's joined view changes, so a drawing that reads it is drawn again

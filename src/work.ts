@@ -22,6 +22,11 @@ export function pullFor(issue: number, pulls: readonly Pull[]): Pull | undefined
 // an agent loop as scout sees it; the main loop has no id
 export type Loop = { id?: string; name?: string; description: string; status: string; label?: string; parentId?: string };
 
+// the main loop's key wherever loops are keyed by agent id
+export const MAIN = 'main';
+
+export const loopKey = (l: Loop): string => l.id ?? MAIN;
+
 // a working directory some loop runs in, and what git says it is on
 export type Seat = { cwd: string; repo?: RepoName; branch?: string; loop: Loop };
 

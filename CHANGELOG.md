@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.0
+
+- The small model follows the main loop as well as every subagent, at turn ends and every few tool calls, reading what each loop said and called since it last looked. It starts entries a loop began, marks done steps a loop finished, and adds work under way the queue lacks, at most one a call. Each change is marked `~`, a queue call on the entry clears the mark, and an undone change is not made again. The `track` option turns it off.
+- A row pinned at the bottom of the pane shows whether it is reading, its calls and tokens, and its latest change. `view rates` splits its spend between the main loop and the subagents (#44).
+
 ## 0.5.0
 
 - A small model (`haiku`, low effort) infers what an agent works on when no assignment, branch or description places it, from its description, progress summary, last tool calls and the open queue entries. It answers with an open entry, a short line when none fits, or nothing, and is asked only when the progress summary changes or a turn ends. The guess labels the agent's row and the pane's agent column, led by `~`, and never adds, starts or finishes an entry. Any other source replaces it.
