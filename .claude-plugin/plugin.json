@@ -1,6 +1,6 @@
 {
   "name": "scout",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "GitHub awareness for a Claude Code session: the issues its agents work on, their PRs and CI, and repository events delivered as they happen.",
   "author": { "name": "octalide" },
   "license": "MIT",
@@ -9,7 +9,13 @@
     "infer": {
       "type": "boolean",
       "title": "Infer agents' work",
-      "description": "Ask a small model (haiku) what an agent no queue entry, branch or description places is working on, when its progress summary changes or its turn ends. The guess labels its row, marked ~, and never changes the queue",
+      "description": "Ask a small model (haiku) what an agent no queue entry, branch or description places is working on. The guess labels its row, marked ~",
+      "default": true
+    },
+    "track": {
+      "type": "boolean",
+      "title": "Track every loop's work",
+      "description": "Have the small model read what the main loop and each subagent did, at turn ends and every few tool calls, and start, finish or add queue entries the loops did not. Each change is marked ~ and an undo is not repeated",
       "default": true
     }
   }

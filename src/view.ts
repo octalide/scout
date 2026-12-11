@@ -1,7 +1,7 @@
 import { isDone } from './checks.ts';
 import { ago, INFERRED, loopNames, oneLine, tokens } from './format.ts';
 import { describeScope } from './scope.ts';
-import type { RepoName, ScoutEvent, Subscription, Verdict } from './types.ts';
+import type { RepoName, ScoutEvent, Spend, Subscription, Verdict } from './types.ts';
 import { conditionText, type EntryRow } from './queue.ts';
 
 // one run of text in a row, as the pane draws it; a row holding a `url` copies it when pressed, one holding `to`
@@ -100,7 +100,7 @@ function headerRow(l: Layout): Row {
 // the title cell: an issue's title or a step's text, then its note
 function titleCell(row: EntryRow, dim = false): Row {
   const name = row.entry.issue ? row.title : (row.entry.text ?? row.entry.id);
-  return [{ text: name, ...(dim ? { dim: true } : {}) }, ...(row.entry.note ? [{ text: ` · ${row.entry.note}`, dim: true }] : [])];
+  return [...(row.entry.inferred ? [{ text: `${INFERRED} `, color: 'yellow' }] : []), { text: name, ...(dim ? { dim: true } : {}) }, ...(row.entry.note ? [{ text: ` · ${row.entry.note}`, dim: true }] : [])];
 }
 
 // the pr cell: the pr with its state, else the branch, else a step's condition
@@ -373,4 +373,16 @@ export function ansi(row: Row): string {
       return g.url ? `\x1b]8;;${g.url}\x1b\\${text}\x1b]8;;\x1b\\` : text;
     })
     .join('');
+}
+
+// what the pane's bottom row says of the small model: whether it is on, the loops it is reading now, its latest change,
+// and what it has spent
+export type TrackerInput = { on: boolean; reading: readonly string[]; last?: { at: number; text: string }; spend: Spend; now: number };
+
+export function trackerRow(t: TrackerInput): Row {
+  if (!t.on) return [{ text: 'haiku', bold: true }, { text: '  off', dim: true }];
+  const state: Segment = t.reading.length ? { text: `  ◐ reading ${t.reading.join(', ')}`, color: 'yellow' } : { text: '  ○ idle', dim: true };
+  const last: Segment = t.last ? { text: `  ${INFERRED} ${oneLine(t.last.text)} · ${ago(t.last.at, t.now)} ago`, color: 'yellow' } : { text: '  no changes yet', dim: true };
+  const spend: Segment = { text: `  ${t.spend.calls} call${t.spend.calls === 1 ? '' : 's'} · ${tokens(t.spend.input + t.spend.output)} tokens`, dim: true };
+  return [{ text: 'haiku', bold: true }, state, spend, last];
 }

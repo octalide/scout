@@ -8,7 +8,7 @@ import { check, forge, issue, iso, pull, T0 } from './fixtures.ts';
 const tool = (name: string) => TOOLS.find((t) => t.name === name)!;
 
 function env(f: Forge) {
-  const state = { queue: [] as Entry[], subs: [] as Subscription[], polled: 0 };
+  const state = { queue: [] as Entry[], subs: [] as Subscription[], polled: 0, reverted: [] as string[] };
   let n = 0;
   const e: ToolEnv = {
     now: () => T0,
@@ -22,7 +22,8 @@ function env(f: Forge) {
     rows: async () => rowsOf(state.queue, new Map([[f.repo, f]]), [], []),
     feed: async () => [],
     id: () => `w${++n}`,
-    spend: async () => ({ calls: 2, input: 1500, output: 12 }),
+    spends: async () => ({ main: { calls: 2, input: 1500, output: 12 }, agents: { calls: 0, input: 0, output: 0 } }),
+    revert: async (keys) => void state.reverted.push(...keys),
     agents: async () => [{ id: 'a1', name: 'integrator', status: 'running' }, { id: 'a2', name: 'twin', status: 'running' }, { id: 'a3', name: 'twin', status: 'running' }],
   };
   return { e, state };
@@ -72,6 +73,22 @@ describe('queue', () => {
     await expect(q({ action: 'start', items: ['q3'], agent: 'nobody' }, e)).rejects.toThrow(/no live agent nobody/);
     await q({ action: 'undo', items: ['q2'] }, e);
     expect(state.queue[1]?.agents).toBeUndefined();
+  });
+
+  it("clears the tracker's mark on any call, and keeps an undo or removal of its change from being made again", async () => {
+    const { e, state } = env(forge({ issues: [issue(1)] }));
+    state.queue = [
+      { id: 'q1', text: 'bump the pin', source: 'queue', addedAt: T0, startedAt: T0, inferred: true },
+      { id: 'q2', text: 'write notes', source: 'model', addedAt: T0, startedAt: T0, inferred: true },
+      { id: 'q3', text: 'release', source: 'queue', addedAt: T0, startedAt: T0, doneAt: T0, doneBy: 'inferred', inferred: true },
+    ];
+    expect(await tool('view').run(e, { what: 'queue' }, undefined)).toMatch(/q1 bump the pin\n  .*~ inferred from a loop's work/);
+    await q({ action: 'move', items: ['q3'], at: 'end' }, e);
+    expect(state.queue.find((x) => x.id === 'q3')?.inferred).toBeUndefined();
+    await q({ action: 'undo', items: ['q1'] }, e);
+    await q({ action: 'remove', items: ['q2'] }, e);
+    expect(state.reverted).toEqual(['start q1', 'add write notes']);
+    expect(state.queue.map((x) => [x.id, x.inferred])).toEqual([['q1', undefined], ['q3', undefined]]);
   });
 });
 

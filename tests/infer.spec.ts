@@ -1,57 +1,96 @@
 import { describe, expect, it } from 'vitest';
-import { choicesOf, NO_SPEND, parseReply, promptOf, spent, TEXT_MAX, toolLine } from '../src/infer.ts';
-import { rowsOf } from '../src/queue.ts';
-import { spendLine } from '../src/format.ts';
+import { type Choice, choicesOf, NO_SPEND, parseReply, promptOf, spent, TEXT_MAX, toolLine, transcriptLines } from '../src/infer.ts';
+import { applyChanges, changeKey, revertKey, rowsOf } from '../src/queue.ts';
+import { spendLines } from '../src/format.ts';
 import type { Entry } from '../src/types.ts';
 import { forge, issue, T0 } from './fixtures.ts';
 
-const offered = new Set(['q1', 'q2']);
+const choices: Choice[] = [
+  { id: 'q1', state: 'waiting', ref: 'o/r#7', title: 'parser', step: false },
+  { id: 'q2', state: 'under way', ref: 'step', title: '8.0.2 release', step: true },
+  { id: 'q3', state: 'waiting', ref: 'step', title: 'bump the pin', step: true },
+  { id: 'q4', state: 'done', ref: 'step', title: 'old', step: true },
+];
 
 describe('parseReply', () => {
-  it('takes an offered entry, a short line, or none', () => {
-    expect(parseReply('entry q2', offered)).toEqual({ entry: 'q2' });
-    expect(parseReply('  entry q1\n', offered)).toEqual({ entry: 'q1' });
-    expect(parseReply('text bisecting a flaky parser test', offered)).toEqual({ text: 'bisecting a flaky parser test' });
-    expect(parseReply('none', offered)).toEqual({});
+  it('reads what the loop is on and the changes its work shows, line by line', () => {
+    expect(parseReply('on q2\ndone q2\nstart q3\nadd write the notes', choices, 'o/r')).toEqual({ on: { entry: 'q2' }, changes: [{ kind: 'done', id: 'q2' }, { kind: 'start', id: 'q3' }, { kind: 'add', text: 'write the notes' }] });
+    expect(parseReply('on text bisecting a flaky test', choices, 'o/r')).toEqual({ on: { text: 'bisecting a flaky test' }, changes: [] });
+    expect(parseReply('add #12', choices, 'o/r')).toEqual({ changes: [{ kind: 'add', issue: { repo: 'o/r', number: 12 } }] });
+    expect(parseReply('none', choices, 'o/r')).toEqual({ changes: [] });
   });
 
-  it('counts anything malformed as none', () => {
-    expect(parseReply('entry q9', offered)).toEqual({});
-    expect(parseReply('entry q1 because it edits the parser', offered)).toEqual({});
-    expect(parseReply('entry q1\ntext also this', offered)).toEqual({});
-    expect(parseReply('q1', offered)).toEqual({});
-    expect(parseReply('The agent is working on q1.', offered)).toEqual({});
-    expect(parseReply(`text ${'x'.repeat(TEXT_MAX + 1)}`, offered)).toEqual({});
-    expect(parseReply('text \x1b\x07', offered)).toEqual({});
-    expect(parseReply('', offered)).toEqual({});
+  it('drops a line that is not one of the forms or names an entry it may not', () => {
+    expect(parseReply('start q2', choices, 'o/r').changes).toEqual([]);
+    expect(parseReply('done q1', choices, 'o/r').changes).toEqual([]);
+    expect(parseReply('done q4\non q4\nstart q9', choices, 'o/r')).toEqual({ changes: [] });
+    expect(parseReply('The agent is on q1.\nentry q1', choices, 'o/r')).toEqual({ changes: [] });
+    expect(parseReply(`on text ${'x'.repeat(TEXT_MAX + 1)}`, choices, 'o/r')).toEqual({ changes: [] });
+    expect(parseReply('add one\nadd two', choices, 'o/r').changes).toEqual([{ kind: 'add', text: 'one' }]);
+    expect(parseReply('add fix it in #12 too', choices, 'o/r').changes).toEqual([]);
   });
 
-  it('strips control characters from a line it keeps', () => {
-    expect(parseReply('text fix\x1b[2Jing ci', offered)).toEqual({ text: 'fix [2Jing ci' });
+  it('makes three changes a reply at most', () => {
+    expect(parseReply('start q1\nstart q3\ndone q2\nadd more', choices, 'o/r').changes.length).toBe(3);
   });
 });
 
 describe('prompt', () => {
-  it('offers the open entries with their titles, and the agent as data', () => {
+  it('offers open and recently done entries, and the transcript without what tools returned', () => {
     const f = forge({ issues: [issue(7, { title: 'parser' })] });
     const q: Entry[] = [
       { id: 'q1', issue: { repo: 'o/r', number: 7 }, source: 'queue', addedAt: T0 },
       { id: 'q2', text: '8.0.2 release', source: 'queue', addedAt: T0, startedAt: T0 },
       { id: 'q3', text: 'old', source: 'queue', addedAt: T0, doneAt: T0 },
     ];
-    const choices = choicesOf(rowsOf(q, new Map([[f.repo, f]]), [], []));
-    expect(choices).toEqual([{ id: 'q1', ref: 'o/r#7', title: 'parser' }, { id: 'q2', ref: 'step', title: '8.0.2 release' }]);
-    const p = promptOf({ loop: { id: 'a', description: 'look into things', status: 'running', label: 'Editing src/parse.ts' }, tools: [toolLine('Edit', { file_path: 'src/parse.ts', old_string: 'x' }), toolLine('Bash', { command: 'npm test\nmore' })], choices });
-    expect(p).toBe(['<description>look into things</description>', '<progress>Editing src/parse.ts</progress>', '<tools>', 'Edit src/parse.ts', 'Bash npm test more', '</tools>', '<entries>', 'q1 o/r#7 parser', 'q2 step 8.0.2 release', '</entries>'].join('\n'));
-    expect(promptOf({ loop: { id: 'a', description: 'same', status: 'running', label: 'same' }, tools: [], choices: [] })).toContain('<progress></progress>');
+    const c = choicesOf(rowsOf(q, new Map([[f.repo, f]]), [], []));
+    expect(c.map((x) => [x.id, x.state, x.ref, x.step])).toEqual([['q1', 'waiting', 'o/r#7', false], ['q2', 'under way', 'step', true], ['q3', 'done', 'step', true]]);
+    const lines = transcriptLines([
+      { role: 'user', text: 'cut the release', toolUses: [] },
+      { role: 'assistant', text: 'on it', toolUses: [{ tool: 'Bash', input: { command: 'git tag v8.0.2\nmore' } }] },
+    ]);
+    expect(lines).toEqual(['user: cut the release', 'assistant: on it', 'tool: Bash git tag v8.0.2 more']);
+    const main = promptOf({ loop: { description: 'main', status: 'running' }, lines, choices: c });
+    expect(main).toBe(['<loop>main</loop>', '<transcript>', ...lines, '</transcript>', '<entries>', 'q1 waiting o/r#7 parser', 'q2 under way step 8.0.2 release', 'q3 done step old', '</entries>'].join('\n'));
+    expect(promptOf({ loop: { id: 'a', description: 'look', status: 'running', label: 'Editing' }, lines: [], choices: [] })).toContain('<description>look</description>\n<progress>Editing</progress>');
+    expect(toolLine('Edit', { file_path: 'src/parse.ts', old_string: 'x' })).toBe('Edit src/parse.ts');
+  });
+});
+
+describe('applyChanges', () => {
+  const f = forge({ issues: [issue(12), issue(13, { state: 'closed' })] });
+  const forges = new Map([[f.repo, f]]);
+  const q: Entry[] = [
+    { id: 'q1', text: 'bump the pin', source: 'queue', addedAt: T0 },
+    { id: 'q2', text: '8.0.2 release', source: 'queue', addedAt: T0, startedAt: T0 },
+    { id: 'q3', issue: { repo: 'o/r', number: 7 }, source: 'queue', addedAt: T0, startedAt: T0 },
+  ];
+
+  it('makes what still fits, marked, and says what it made', () => {
+    const out = applyChanges(q, [{ kind: 'start', id: 'q1' }, { kind: 'done', id: 'q2' }, { kind: 'done', id: 'q3' }, { kind: 'add', text: 'Bump the pin' }, { kind: 'add', issue: { repo: 'o/r', number: 12 } }, { kind: 'add', issue: { repo: 'o/r', number: 13 } }], new Set(), forges, T0 + 1);
+    expect(out.made).toEqual(['started q1 bump the pin', 'done q2 8.0.2 release', 'added q4 o/r#12']);
+    expect(out.queue.map((e) => [e.id, e.inferred, e.startedAt !== undefined, e.doneBy, e.source])).toEqual([
+      ['q1', true, true, undefined, 'queue'],
+      ['q2', true, true, 'inferred', 'queue'],
+      ['q3', undefined, true, undefined, 'queue'],
+      ['q4', true, true, undefined, 'model'],
+    ]);
+  });
+
+  it('does not make again what a loop undid', () => {
+    const once = applyChanges(q, [{ kind: 'start', id: 'q1' }, { kind: 'add', text: 'write notes' }], new Set(), forges, T0);
+    const keys = once.queue.map(revertKey).filter((k): k is string => k !== undefined);
+    expect(keys).toEqual(['start q1', 'add write notes']);
+    expect(applyChanges(q, [{ kind: 'start', id: 'q1' }, { kind: 'add', text: 'Write notes' }], new Set(keys), forges, T0).made).toEqual([]);
+    expect(changeKey({ kind: 'add', text: 'Write Notes' })).toBe('add write notes');
   });
 });
 
 describe('spend', () => {
-  it('adds each call, cache reads with the input', () => {
+  it('adds each call, cache reads with the input, and splits main from subagents', () => {
     const s = spent(spent(NO_SPEND, { input_tokens: 900, output_tokens: 4, cache_read_input_tokens: 100, cache_creation_input_tokens: 0 }), { input_tokens: 1000, output_tokens: 6, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 });
     expect(s).toEqual({ calls: 2, input: 2000, output: 10 });
-    expect(spendLine(s)).toBe('inference: 2 calls, 2k in, 10 out');
-    expect(spendLine(undefined)).toBe('inference: off');
+    expect(spendLines({ main: s, agents: NO_SPEND })).toEqual(['inference, main loop: 2 calls, 2k in, 10 out', 'inference, subagents: 0 calls, 0 in, 0 out']);
+    expect(spendLines(undefined)).toEqual(['inference: off']);
   });
 });
