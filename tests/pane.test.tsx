@@ -23,7 +23,13 @@ function engine(on: Parameters<TestBody>[1], placed = new Map<string, unknown>()
 
 test('the pane draws its work and events on every surface', async ($, on) => {
   engine(on);
+  let tab: { value: unknown; version: number } = { value: undefined, version: 0 };
+  on('state.set', { key: 'tab' }, (_, e) => {
+    tab = { value: e.value, version: tab.version + 1 };
+    return { value: { isSet: true, version: tab.version } };
+  });
   on('state.get', (_, e) => {
+    if (e.key === 'tab') return { value: tab };
     if (e.key === 'queue') return { value: { value: { shape: 'queue-1', value: [{ id: 'q1', issue: { repo: 'o/r', number: 7 }, source: 'queue', note: 'design first', addedAt: 0, startedAt: 0 }] }, version: 1 } };
     if (e.key === 'feed') return { value: { value: { shape: 'feed-1', value: [{ id: 'x', kind: 'release', repo: 'o/r', at: 0, tags: ['published'], text: 'release v1.0.0 published by alice' }] }, version: 1 } };
     return { value: { value: undefined, version: 0 } };
@@ -31,10 +37,18 @@ test('the pane draws its work and events on every surface', async ($, on) => {
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true });
   for (const surface of ['terminal', 'desktop'] as const) {
     const ui = await $.ui.mount({ ...PANE, surface });
-    expect((await ui.find({ type: 'Text', text: /^NOW/ }))?.text).toMatch(/1 under way/);
-    expect((await ui.find({ type: 'Text', text: /r#7/ }))?.text).toMatch(/^○  r#7 +o\/r#7 · design first$/);
+    expect((await ui.find({ key: 'tab:events' }))?.text).toMatch(/events 1/);
+    expect((await ui.find({ type: 'Button', text: /^NOW/ }))?.text).toMatch(/1 under way/);
+    expect((await ui.find({ type: 'Button', text: /r#7/ }))?.text).toMatch(/^○  r#7 +o\/r#7 · design first$/);
     expect((await ui.find({ type: 'Text', text: /release v1/ }))?.text).toMatch(/r release v1.0.0 published by alice/);
+    await ui.press({ key: 'tab:events' });
     await ui.unmount();
+    // the mock store raises no change, so the tab is read on the next drawing
+    const events = await $.ui.mount({ ...PANE, surface });
+    expect(await events.find({ type: 'Button', text: /^NOW/ })).toBeUndefined();
+    expect((await events.find({ type: 'Text', text: /release v1/ }))?.text).toMatch(/r release v1.0.0 published by alice/);
+    await events.press({ key: 'tab:all' });
+    await events.unmount();
   }
 });
 

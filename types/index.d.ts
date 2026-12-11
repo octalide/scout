@@ -214,6 +214,8 @@ declare module 'claude-code' {
       // events not yet handed to the loop they are for
       letters: Shaped<ScoutLetter[]>;
       // bumped as scout's joined view changes, so a drawing that reads it is drawn again
+      // the pane's tab: the overview or one section with every entry
+      tab: 'all' | 'done' | 'now' | 'next' | 'watching' | 'events';
       stamp: number;
     };
   }

@@ -4,8 +4,13 @@ import { describeScope } from './scope.ts';
 import type { RepoName, ScoutEvent, Subscription, Verdict } from './types.ts';
 import { conditionText, type EntryRow } from './queue.ts';
 
-// one run of text in a row, as the pane draws it
-export type Segment = { text: string; color?: string; dim?: boolean; bold?: boolean };
+// one run of text in a row, as the pane draws it; a row holding a `url` copies it when pressed, one holding `to`
+// switches the pane to that tab
+export type Segment = { text: string; color?: string; dim?: boolean; bold?: boolean; url?: string; to?: Tab };
+
+// the pane's tabs: the overview, then one for each section with every entry in it
+export const TABS = ['all', 'done', 'now', 'next', 'watching', 'events'] as const;
+export type Tab = (typeof TABS)[number];
 export type Row = Segment[];
 
 const VERDICT: Record<Verdict, { mark: string; color?: string }> = {
@@ -21,6 +26,18 @@ function repoLabel(repo: RepoName, owners: number): string {
 }
 
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, Math.max(0, n - 1))}…` : s);
+
+// where an entry points: its pr, else its issue
+function urlOf(row: EntryRow): string | undefined {
+  const i = row.entry.issue;
+  return row.pull?.url ?? (i ? `https://github.com/${i.repo}/issues/${i.number}` : undefined);
+}
+
+// a row that copies its entry's link when pressed
+function linked(row: Row, url: string | undefined): Row {
+  const [first, ...rest] = row;
+  return first && url ? [{ ...first, url }, ...rest] : row;
+}
 
 // an entry's name in the issue column: its issue reference, short when one owner holds everything shown, or `step`
 function nameOf(row: EntryRow, owners: number): string {
@@ -106,11 +123,11 @@ function activeRows(row: EntryRow, owners: number, l: Layout): Row[] {
   const tone = v.color ? { color: v.color } : { dim: true };
   const head = tableRow(l, { text: v.mark, ...tone }, { text: nameOf(row, owners), bold: true }, titleCell(row), { text: prText(row), dim: true }, { text: ci, ...tone }, { text: agentText(row), color: 'cyan' });
   const failed = row.jobs.filter((j) => isDone(j.state)).map((j) => j.name);
-  return failed.length ? [head, [{ text: ' '.repeat(MARK + 2) }, { text: `✗ ${failed.join(', ')}`, color: 'red' }]] : [head];
+  return failed.length ? [linked(head, urlOf(row)), [{ text: ' '.repeat(MARK + 2) }, { text: `✗ ${failed.join(', ')}`, color: 'red' }]] : [linked(head, urlOf(row))];
 }
 
 function queuedRow(row: EntryRow, k: number, owners: number, l: Layout): Row {
-  return tableRow(l, { text: String(k + 1), dim: true }, { text: nameOf(row, owners), bold: row.entry.issue !== undefined }, titleCell(row), { text: row.entry.issue ? '' : conditionShort(row), dim: true }, { text: '' }, { text: '' });
+  return linked(tableRow(l, { text: String(k + 1), dim: true }, { text: nameOf(row, owners), bold: row.entry.issue !== undefined }, titleCell(row), { text: row.entry.issue ? '' : conditionShort(row), dim: true }, { text: '' }, { text: '' }), urlOf(row));
 }
 
 // a finished entry, with how long ago it finished at the end of its title
@@ -118,7 +135,7 @@ function doneRow(row: EntryRow, owners: number, now: number, l: Layout): Row {
   const e = row.entry;
   const age = ` ${ago(e.doneAt ?? now, now).padStart(3)}`;
   const title = [...fit(titleCell(row, true), l.title - age.length), { text: age, dim: true }];
-  return tableRow(l, { text: '✓', color: e.doneBy === 'released' ? 'green' : 'magenta' }, { text: nameOf(row, owners), dim: true }, title, { text: row.pull ? prText(row) : '', dim: true }, { text: '' }, { text: '' });
+  return linked(tableRow(l, { text: '✓', color: e.doneBy === 'released' ? 'green' : 'magenta' }, { text: nameOf(row, owners), dim: true }, title, { text: row.pull ? prText(row) : '', dim: true }, { text: '' }, { text: '' }), urlOf(row));
 }
 
 // a subscription: what it watches, the tags and ci it takes and until when, and the agent it delivers to
@@ -136,7 +153,7 @@ function eventRow(e: ScoutEvent, owners: number, now: number): Row {
   const failed = e.tags.includes('failure') || e.tags.includes('stalled');
   const good = e.tags.includes('success') || e.tags.includes('merged') || e.tags.includes('published');
   return [
-    { text: `${ago(e.at, now).padStart(3)} `, dim: true },
+    { text: `${ago(e.at, now).padStart(3)} `, dim: true, ...(e.url ? { url: e.url } : {}) },
     { text: `${repoLabel(e.repo, owners)} `, color: 'cyan' },
     { text: e.text, ...(failed ? { color: 'red' } : good ? { color: 'green' } : {}) },
   ];
@@ -149,49 +166,104 @@ export const DONE_SHOWN = 3;
 // waiting entries shown before the rest fold into a count
 const NEXT_SHOWN = 8;
 
-const heading = (name: string, extra: Row = []): Row => [{ text: name, bold: true }, ...extra];
+type Sections = { owners: number; done: EntryRow[]; active: EntryRow[]; queued: EntryRow[]; subs: readonly Subscription[]; feed: readonly ScoutEvent[] };
 
-// the pane, top to bottom as a timeline: the last few finished entries, what is under way, what waits, then as many
-// of the latest events as fit
-export function paneRows(p: PaneInput): Row[] {
-  const owners = new Set([...p.rows.flatMap((r) => (r.entry.issue ? [r.entry.issue.repo] : r.entry.when ? [r.entry.when.repo] : [])), ...p.feed.map((e) => e.repo), ...(p.subs ?? []).map((w) => w.repo)].map((r) => r.split('/')[0])).size;
-  const done = p.rows.filter((r) => r.state === 'done').sort((a, b) => (a.entry.doneAt ?? 0) - (b.entry.doneAt ?? 0));
-  const active = p.rows.filter((r) => r.state === 'active');
-  const queued = p.rows.filter((r) => r.state === 'queued');
+function sectionsOf(p: PaneInput): Sections {
+  const subs = p.subs ?? [];
+  const owners = new Set([...p.rows.flatMap((r) => (r.entry.issue ? [r.entry.issue.repo] : r.entry.when ? [r.entry.when.repo] : [])), ...p.feed.map((e) => e.repo), ...subs.map((w) => w.repo)].map((r) => r.split('/')[0])).size;
+  return {
+    owners,
+    done: p.rows.filter((r) => r.state === 'done').sort((a, b) => (a.entry.doneAt ?? 0) - (b.entry.doneAt ?? 0)),
+    active: p.rows.filter((r) => r.state === 'active'),
+    queued: p.rows.filter((r) => r.state === 'queued'),
+    subs,
+    feed: p.feed,
+  };
+}
+
+// how many entries each tab holds; the overview has none of its own
+export function tabCounts(p: PaneInput): Record<Exclude<Tab, 'all'>, number> {
+  const s = sectionsOf(p);
+  return { done: s.done.length, now: s.active.length, next: s.queued.length, watching: s.subs.length, events: s.feed.length };
+}
+
+// a section heading that switches to the section's tab, marked when the overview shows only part of it
+const heading = (name: string, to: Tab, extra: Row = [], cut = false): Row => [{ text: name, bold: true, to }, ...extra, ...(cut ? [{ text: ' ›', dim: true }] : [])];
+
+function nowHeading(active: readonly EntryRow[]): Row {
   const failing = active.filter((r) => r.pull?.state === 'open' && r.verdict === 'failure').length;
   const running = active.filter((r) => r.pull?.state === 'open' && r.verdict === 'pending').length;
-  const l = layoutOf([...done.slice(-DONE_SHOWN), ...active, ...queued.slice(0, NEXT_SHOWN)], owners, p.cols);
+  return heading('NOW', 'now', [
+    { text: `  ${active.length} under way`, dim: true },
+    ...(running ? [{ text: ` · ${running} ci running`, color: 'yellow' }] : []),
+    ...(failing ? [{ text: ` · ${failing} failing`, color: 'red' }] : []),
+  ]);
+}
+
+function problemRows(p: PaneInput): Row[] {
   const out: Row[] = [];
   if (p.failing) out.push([{ text: p.failing, color: 'red' }]);
   if (p.unreadable) out.push([{ text: p.unreadable, dim: true }]);
   if (p.failing || p.unreadable) out.push([]);
+  return out;
+}
+
+// the pane under a tab: the overview, or every entry of one section
+export function paneRows(p: PaneInput, tab: Tab = 'all'): Row[] {
+  const s = sectionsOf(p);
+  const out = problemRows(p);
+  if (tab === 'all') return [...out, ...overviewRows(p, s, out.length)];
+  const newest = <T>(xs: readonly T[]) => [...xs].reverse();
+  switch (tab) {
+    case 'done': {
+      if (!s.done.length) return [...out, [{ text: 'nothing done yet', dim: true }]];
+      const l = layoutOf(s.done, s.owners, p.cols);
+      return [...out, headerRow(l), ...newest(s.done).map((r) => doneRow(r, s.owners, p.now, l))];
+    }
+    case 'now': {
+      if (!s.active.length) return [...out, [{ text: 'nothing under way', dim: true }]];
+      const l = layoutOf(s.active, s.owners, p.cols);
+      return [...out, nowHeading(s.active), headerRow(l), ...s.active.flatMap((r) => activeRows(r, s.owners, l))];
+    }
+    case 'next': {
+      if (!s.queued.length) return [...out, [{ text: 'nothing waiting', dim: true }]];
+      const l = layoutOf(s.queued, s.owners, p.cols);
+      return [...out, headerRow(l), ...s.queued.map((r, k) => queuedRow(r, k, s.owners, l))];
+    }
+    case 'watching':
+      return [...out, ...(s.subs.length ? watchRows(s.subs, s.owners) : [[{ text: 'nothing watched', dim: true }]])];
+    case 'events':
+      return [...out, ...(s.feed.length ? newest(s.feed).map((e) => eventRow(e, s.owners, p.now)) : [[{ text: 'none yet', dim: true }]])];
+  }
+}
+
+// the overview, top to bottom as a timeline: the last few finished entries, what is under way, what waits, what is
+// watched, then as many of the latest events as fit
+function overviewRows(p: PaneInput, s: Sections, above: number): Row[] {
+  const { owners, done, active, queued } = s;
+  const l = layoutOf([...done.slice(-DONE_SHOWN), ...active, ...queued.slice(0, NEXT_SHOWN)], owners, p.cols);
+  const out: Row[] = [];
   if (done.length) {
     const shown = done.slice(-DONE_SHOWN);
-    out.push(heading('DONE', [{ text: `  ${done.length}${done.length > shown.length ? `, last ${shown.length}` : ''}`, dim: true }]), headerRow(l));
+    out.push(heading('DONE', 'done', [{ text: `  ${done.length}${done.length > shown.length ? `, last ${shown.length}` : ''}`, dim: true }], done.length > shown.length), headerRow(l));
     for (const r of shown) out.push(doneRow(r, owners, p.now, l));
     out.push([]);
   }
-  out.push(
-    heading('NOW', [
-      { text: `  ${active.length} under way`, dim: true },
-      ...(running ? [{ text: ` · ${running} ci running`, color: 'yellow' }] : []),
-      ...(failing ? [{ text: ` · ${failing} failing`, color: 'red' }] : []),
-    ]),
-  );
+  out.push(nowHeading(active));
   if (!active.length) out.push([{ text: 'nothing under way', dim: true }]);
   else if (!done.length) out.push(headerRow(l));
   for (const r of active) out.push(...activeRows(r, owners, l));
   if (queued.length) {
-    out.push([], heading('NEXT', [{ text: `  ${queued.length}`, dim: true }]));
+    out.push([], heading('NEXT', 'next', [{ text: `  ${queued.length}`, dim: true }], queued.length > NEXT_SHOWN));
     if (!done.length && !active.length) out.push(headerRow(l));
     queued.slice(0, NEXT_SHOWN).forEach((r, k) => out.push(queuedRow(r, k, owners, l)));
-    if (queued.length > NEXT_SHOWN) out.push([{ text: `   +${queued.length - NEXT_SHOWN} more in view queue`, dim: true }]);
+    if (queued.length > NEXT_SHOWN) out.push([{ text: `   +${queued.length - NEXT_SHOWN} more under next`, dim: true }]);
   }
-  if (p.subs?.length) out.push([], heading('WATCHING', [{ text: `  ${p.subs.length}`, dim: true }]), ...watchRows(p.subs, owners));
-  const room = p.height - out.length - 2;
+  if (s.subs.length) out.push([], heading('WATCHING', 'watching', [{ text: `  ${s.subs.length}`, dim: true }]), ...watchRows(s.subs, owners));
+  const room = p.height - above - out.length - 2;
   if (room > 0) {
-    out.push([], heading('EVENTS'));
-    const shown = p.feed.slice(-room).reverse();
+    const shown = s.feed.slice(-room).reverse();
+    out.push([], heading('EVENTS', 'events', [], s.feed.length > shown.length));
     if (!shown.length) out.push([{ text: 'none yet', dim: true }]);
     for (const e of shown) out.push(eventRow(e, owners, p.now));
   }

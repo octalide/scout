@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { rowsOf } from '../src/queue.ts';
-import { paneRows, statusText } from '../src/view.ts';
+import { paneRows, statusText, tabCounts } from '../src/view.ts';
 import type { Entry, Subscription } from '../src/types.ts';
 import { check, forge, issue, pull, run, T0 } from './fixtures.ts';
 
@@ -25,7 +25,7 @@ describe('paneRows', () => {
   it('draws the last few done, what is under way, what waits, then the events that fit', () => {
     const out = paneRows({ rows, feed: [{ id: 'e', kind: 'issue', repo: 'o/r', at: T0, tags: ['opened'], text: 'issue #3 opened' }], now: T0 + 60_000, height: 40, cols: 80 }).map(text);
     expect(out).toEqual([
-      'DONE  5, last 3',
+      'DONE  5, last 3 ›',
       '   issue  title                                         pr          ci     agent',
       '✓  step   step 2                                    4m',
       '✓  step   step 3                                    3m',
@@ -69,6 +69,22 @@ describe('paneRows', () => {
     expect(out.slice(at + 1, at + 4)).toEqual(['   r pr #5     merged, closed · until closed', '   r releases  published', '   r pr #6     ci settled · until settled  fixer']);
     expect(out[at + 5]).toBe('EVENTS');
     expect(paneRows({ rows, feed: [], now: T0, height: 40, cols: 80 }).map(text).some((x) => x.startsWith('WATCHING'))).toBe(false);
+  });
+
+  it('lists every entry of a section under its tab, the newest first where it is a history', () => {
+    const feed = Array.from({ length: 30 }, (_, k) => ({ id: `e${k}`, kind: 'issue' as const, repo: 'o/r' as const, at: T0 + k * 60_000, tags: ['opened'], text: `event ${k}`, url: `https://x/${k}` }));
+    const input = { rows, feed, now: T0 + 30 * 60_000, height: 12, cols: 80 };
+    expect(tabCounts(input)).toEqual({ done: 5, now: 1, next: 2, watching: 0, events: 30 });
+    const done = paneRows(input, 'done').map(text);
+    expect(done).toHaveLength(6);
+    expect(done[1]).toMatch(/^✓  step   step 4 /);
+    expect(done[5]).toMatch(/^✓  step   step 0 /);
+    const events = paneRows(input, 'events');
+    expect(events).toHaveLength(30);
+    expect(text(events[0] ?? [])).toBe(' 1m r event 29');
+    expect(events[0]?.[0]?.url).toBe('https://x/29');
+    expect(paneRows(input, 'watching').map(text)).toEqual(['nothing watched']);
+    expect(paneRows({ ...input, height: 24 }).map(text).find((x) => x.startsWith('EVENTS'))).toBe('EVENTS ›');
   });
 
   it('counts the queue on the status line', () => {
