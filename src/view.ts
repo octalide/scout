@@ -1,5 +1,5 @@
 import { isDone } from './checks.ts';
-import { ago, loopName } from './format.ts';
+import { ago, loopName, oneLine, tokens } from './format.ts';
 import { describeScope } from './scope.ts';
 import type { RepoName, ScoutEvent, Subscription, Verdict } from './types.ts';
 import { conditionText, type EntryRow } from './queue.ts';
@@ -296,4 +296,49 @@ export function statusText(rows: readonly EntryRow[]): string | undefined {
   const failing = active.filter((r) => r.pull?.state === 'open' && r.verdict === 'failure').length;
   const running = active.filter((r) => r.pull?.state === 'open' && r.verdict === 'pending').length;
   return [`scout ${active.length} now`, queued ? `${queued} next` : '', running ? `${running} ci running` : '', failing ? `${failing} failing` : ''].filter(Boolean).join(' · ');
+}
+
+// what an agent's row in the agent list is drawn from: the rows of its work, and the engine's own facts about it
+export type AgentRowInput = { rows: readonly EntryRow[]; status: string; startTime: number; tokenCount: number; now: number; cols: number };
+
+// an agent's row: what it is on and its title, the pr and ci mark when one entry has a pr, then its status, age and
+// tokens. the title gives way first; several entries are named without titles
+export function agentRow(a: AgentRowInput): Row {
+  const one = a.rows.length === 1 ? a.rows[0] : undefined;
+  const names = a.rows.map((r) => (r.entry.issue ? nameOf(r, 1) : oneLine(r.title)));
+  const head: Segment = { text: names.join(', '), bold: true, ...(one ? linkOf(one) : {}) };
+  const right: Row = [];
+  const p = one?.pull;
+  if (one && p) {
+    const open = p.state === 'open';
+    const v = VERDICT[open ? one.verdict : 'none'];
+    right.push({ text: `  ${prText(one)}`, dim: true });
+    if (open && one.checks.length) right.push({ text: ` ${v.mark}`, ...(v.color ? { color: v.color } : { dim: true }) });
+  }
+  right.push({ text: `  ${a.status}  ${ago(a.startTime, a.now)}  ${tokens(a.tokenCount)}`, dim: true });
+  const used = head.text.length + right.reduce((n, g) => n + g.text.length, 0);
+  const room = a.cols - used - 1;
+  const title = one?.entry.issue ? oneLine(one.title) : '';
+  const mid: Row = title && room >= 4 ? [{ text: ` ${clip(title, room)}` }] : [];
+  return [head, ...mid, ...right];
+}
+
+function linkOf(row: EntryRow): Pick<Segment, 'url'> {
+  const url = urlOf(row);
+  return url ? { url } : {};
+}
+
+const SGR: Record<string, number> = { black: 30, red: 31, green: 32, yellow: 33, blue: 34, magenta: 35, cyan: 36, white: 37, gray: 90, grey: 90 };
+
+// a row as terminal text: colors closed with their own resets so the engine's dim or bold of a selected row holds, and
+// links as OSC 8
+export function ansi(row: Row): string {
+  return row
+    .map((g) => {
+      const on = [g.bold ? 1 : 0, g.dim ? 2 : 0, g.color ? (SGR[g.color] ?? 0) : 0].filter(Boolean);
+      const off = [g.bold || g.dim ? 22 : 0, g.color && SGR[g.color] ? 39 : 0].filter(Boolean);
+      const text = on.length ? `\x1b[${on.join(';')}m${g.text}\x1b[${off.join(';')}m` : g.text;
+      return g.url ? `\x1b]8;;${g.url}\x1b\\${text}\x1b]8;;\x1b\\` : text;
+    })
+    .join('');
 }

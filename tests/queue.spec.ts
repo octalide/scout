@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { DONE_KEPT, findEntry, parseCondition, pinnedOf, parseIssue, place, reconcile, reposOf, rowsOf, stateOf } from '../src/queue.ts';
-import { issuesTag } from '../src/format.ts';
+import { agentRows, assign, DONE_KEPT, findEntry, parseCondition, pinnedOf, parseIssue, place, reconcile, reposOf, rowsOf, stateOf } from '../src/queue.ts';
+import { workTag } from '../src/format.ts';
 import { issueOfBranch as fromWork, refsIn, type Seat, seatIssues } from '../src/work.ts';
 import type { Entry, Forge } from '../src/types.ts';
 import { check, forge, issue, iso, pull, release, run, T0 } from './fixtures.ts';
@@ -53,8 +53,30 @@ describe('attribution', () => {
     expect(out.map((e) => [e.issue?.number, stateOf(e), e.source])).toEqual([[2, 'active', 'queue'], [3, 'active', 'loop']]);
     const [row] = rowsOf(out, forges(f), [seat('main', { ...agent('a'), name: 'o/r#2' } as never)], []);
     expect(row?.loops.map((l) => l.id)).toEqual(['a']);
-    expect(issuesTag([{ repo: 'o/r', number: 3 }], forges(f), 20)).toBe('o/r#3 a rather long title…');
-    expect(issuesTag([{ repo: 'o/r', number: 2 }, { repo: 'o/r', number: 3 }], forges(f))).toBe('o/r#2, o/r#3');
+    const named = seat('main', { ...agent('a'), name: 'o/r#2 o/r#3' } as never);
+    expect(workTag(agentRows(seat('main', { ...agent('a'), name: 'o/r#3' } as never), out, forges(f), []), 20)).toBe('o/r#3 a rather long title…');
+    expect(workTag(agentRows(named, out, forges(f), []))).toBe('o/r#2, o/r#3');
+  });
+
+  it('leaves out issues an agent was named for once they close', () => {
+    const f = forge({ issues: [issue(2, { state: 'closed', closedAt: iso(T0) }), issue(3)] });
+    expect(agentRows(seat('main', { ...agent('a'), description: 'o/r#2 then o/r#3' } as never), [], forges(f), []).map((r) => r.entry.issue?.number)).toEqual([3]);
+  });
+
+  it('puts what an agent was given ahead of what it was named for, and moves it with each start', () => {
+    const f = forge({ issues: [issue(7), issue(8)] });
+    const a = seat('main', { ...agent('a'), description: 'o/r#7 internal calling convention' } as never);
+    let q = reconcile([entry('q1', { text: '8.0.2 release' }), entry('q2', { issue: { repo: 'o/r', number: 8 } })], [a], forges(f), T0);
+    expect(workTag(agentRows(a, q, forges(f), []))).toBe('o/r#7 issue 7');
+    q = assign(q.map((e) => (e.id === 'q1' ? { ...e, startedAt: T0 } : e)), new Set(['q1']), 'a');
+    expect(workTag(agentRows(a, q, forges(f), []))).toBe('8.0.2 release');
+    const rows = rowsOf(q, forges(f), [a], []);
+    expect(rows.map((r) => [r.entry.id, r.loops.map((l) => l.id)])).toEqual([['q1', ['a']], ['q2', []], ['q3', []]]);
+    q = assign(q.map((e) => (e.id === 'q2' ? { ...e, startedAt: T0 } : e)), new Set(['q2']), 'a');
+    expect(q.find((e) => e.id === 'q1')?.agents).toBeUndefined();
+    expect(workTag(agentRows(a, q, forges(f), []))).toBe('o/r#8 issue 8');
+    q = q.map((e) => (e.id === 'q2' ? { ...e, doneAt: T0 } : e));
+    expect(workTag(agentRows(a, q, forges(f), []))).toBe('o/r#7 issue 7');
   });
 });
 

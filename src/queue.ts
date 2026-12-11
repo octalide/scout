@@ -91,8 +91,46 @@ export function trim(queue: readonly Entry[]): Entry[] {
 
 const issueIn = (forges: ReadonlyMap<RepoName, Forge>, i: { repo: RepoName; number: number }): Issue | undefined => forges.get(i.repo)?.issues.find((x) => x.number === i.number);
 
-// whether the forge knows a reference as an issue, so a pr number or a stray one in an agent's name adds nothing
-export const knownIssue = (forges: ReadonlyMap<RepoName, Forge>) => (i: { repo: RepoName; number: number }): boolean => issueIn(forges, i) !== undefined;
+// whether the forge knows a reference as an open issue, so a pr number, a stray one or a finished one in an agent's
+// name adds nothing
+export const openIssue = (forges: ReadonlyMap<RepoName, Forge>) => (i: { repo: RepoName; number: number }): boolean => issueIn(forges, i)?.state === 'open';
+
+// the entries queue start last gave an agent, while they are under way
+export function heldBy(queue: readonly Entry[], agent: string | undefined): Entry[] {
+  return agent === undefined ? [] : queue.filter((e) => stateOf(e) === 'active' && e.agents?.includes(agent));
+}
+
+// the queue with an agent given the entries named, and taken off the open entries it held before. a finished entry
+// keeps the agents that held it
+export function assign(queue: readonly Entry[], ids: ReadonlySet<string>, agent: string): Entry[] {
+  return queue.map((e) => {
+    if (stateOf(e) === 'done') return e;
+    const rest = (e.agents ?? []).filter((a) => a !== agent);
+    const agents = ids.has(e.id) ? [...rest, agent] : rest;
+    if (agents.join() === (e.agents ?? []).join()) return e;
+    const { agents: _, ...base } = e;
+    return agents.length ? { ...base, agents } : base;
+  });
+}
+
+type Ref = { repo: RepoName; number: number };
+
+// what a seat works on: the entries its agent was given, else the issue its branch names and the open issues its
+// agent's name or description names. an assignment is optional and, once made, outranks what the agent was named for
+export type Work = { held: Entry[]; issues: Ref[] };
+
+export function workOf(s: Seat, queue: readonly Entry[], forges: ReadonlyMap<RepoName, Forge>): Work {
+  const held = heldBy(queue, s.loop.id);
+  return held.length ? { held, issues: [] } : { held, issues: seatIssues(s, openIssue(forges)) };
+}
+
+// the rows an agent's work reads as: its held entries, else the entry of each issue it is on (the bare issue before the
+// queue holds one)
+export function agentRows(s: Seat, queue: readonly Entry[], forges: ReadonlyMap<RepoName, Forge>, seats: readonly Seat[]): EntryRow[] {
+  const w = workOf(s, queue, forges);
+  const entries = w.held.length ? w.held : w.issues.map((i) => queue.find((e) => stateOf(e) !== 'done' && e.issue?.repo === i.repo && e.issue.number === i.number) ?? { id: '', issue: i, source: 'loop' as const, addedAt: 0 });
+  return entries.map((e) => rowOf(e, forges, seats, [], queue));
+}
 
 // what the forge says finished an open entry, and when
 function finished(e: Entry, forges: ReadonlyMap<RepoName, Forge>): Pick<Entry, 'doneAt' | 'doneBy'> | undefined {
@@ -123,7 +161,7 @@ export function reconcile(queue: readonly Entry[], seats: readonly Seat[], forge
   });
   for (const s of seats) {
     if (!isLive(s.loop)) continue;
-    for (const at of seatIssues(s, knownIssue(forges))) {
+    for (const at of workOf(s, out, forges).issues) {
       const held = out.find((e) => e.issue?.repo === at.repo && e.issue.number === at.number);
       if (held) {
         if (stateOf(held) === 'queued') out = out.map((e) => (e === held ? { ...e, startedAt: now } : e));
@@ -160,7 +198,7 @@ export function eventFor(entry: Entry, pull: Pull | undefined, e: ScoutEvent): b
   return false;
 }
 
-export function rowOf(entry: Entry, forges: ReadonlyMap<RepoName, Forge>, seats: readonly Seat[], feed: readonly ScoutEvent[]): EntryRow {
+export function rowOf(entry: Entry, forges: ReadonlyMap<RepoName, Forge>, seats: readonly Seat[], feed: readonly ScoutEvent[], queue: readonly Entry[] = [entry]): EntryRow {
   const f = entry.issue ? forges.get(entry.issue.repo) : undefined;
   const n = entry.issue?.number;
   const issue = entry.issue ? issueIn(forges, entry.issue) : undefined;
@@ -169,7 +207,12 @@ export function rowOf(entry: Entry, forges: ReadonlyMap<RepoName, Forge>, seats:
   const runs = new Set(checks.map((c) => c.run).filter((r): r is number => r !== undefined));
   const jobs = (f?.runs ?? []).filter((r) => runs.has(r.id)).flatMap((r) => r.jobs ?? []).filter((j) => !isDone(j.state) || !isPassing(j.state));
   const i = entry.issue;
-  const on = !i ? [] : seats.filter((s) => isLive(s.loop) && (seatIssues(s, knownIssue(forges)).some((x) => x.repo === i.repo && x.number === i.number) || (s.repo === i.repo && s.branch !== undefined && s.branch === pull?.head)));
+  const on = seats.filter((s) => {
+    if (!isLive(s.loop)) return false;
+    const w = workOf(s, queue, forges);
+    if (w.held.length) return w.held.some((h) => h.id === entry.id);
+    return i !== undefined && (w.issues.some((x) => x.repo === i.repo && x.number === i.number) || (s.repo === i.repo && s.branch !== undefined && s.branch === pull?.head));
+  });
   const last = [...feed].reverse().find((e) => eventFor(entry, pull, e));
   // a named agent's branch may be any; only one that names the issue is its branch
   const branch = pull?.head ?? on.find((s) => s.branch !== undefined && n !== undefined && issueOfBranch(s.branch) === n)?.branch;
@@ -189,7 +232,7 @@ export function rowOf(entry: Entry, forges: ReadonlyMap<RepoName, Forge>, seats:
 }
 
 export function rowsOf(queue: readonly Entry[], forges: ReadonlyMap<RepoName, Forge>, seats: readonly Seat[], feed: readonly ScoutEvent[]): EntryRow[] {
-  return queue.map((e) => rowOf(e, forges, seats, feed));
+  return queue.map((e) => rowOf(e, forges, seats, feed, queue));
 }
 
 // the repositories worth polling: those of open entries and their conditions, the subscriptions, the live loops and

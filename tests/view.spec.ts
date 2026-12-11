@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { rowsOf } from '../src/queue.ts';
-import { paneRows, statusText, tabCounts, tabTitle } from '../src/view.ts';
+import { agentRow, ansi, paneRows, type Row, statusText, tabCounts, tabTitle } from '../src/view.ts';
 import type { Entry, Subscription } from '../src/types.ts';
 import { check, forge, issue, pull, run, T0 } from './fixtures.ts';
 
@@ -94,5 +94,26 @@ describe('paneRows', () => {
   it('counts the queue on the status line', () => {
     expect(statusText(rows)).toBe('scout 1 now · 2 next · 1 ci running');
     expect(statusText([])).toBeUndefined();
+  });
+});
+
+describe('agentRow', () => {
+  const f = forge({ issues: [issue(5316, { title: 'cut the 8.0.2 release\nfrom main' })], pulls: [pull(5320, { head: 'feat/5316', draft: true, checks: [check('test', 'running')] })] });
+  const rows = rowsOf([{ id: 'q1', issue: { repo: 'o/r', number: 5316 }, source: 'queue', addedAt: T0, startedAt: T0 }], new Map([[f.repo, f]]), [], []);
+  const at = (cols: number) => agentRow({ rows, status: 'running', startTime: T0 - 12 * 60_000, tokenCount: 48_200, now: T0, cols });
+  const text = (r: Row) => r.map((g) => g.text).join('');
+
+  it('names the entry, its title, pr and ci, then status, age and tokens, on one line', () => {
+    expect(text(at(80))).toBe('r#5316 cut the 8.0.2 release from main  #5320 dft ◐  running  12m  48k');
+    expect(at(80)[0]?.url).toBe('https://github.com/o/r/pull/5320');
+  });
+
+  it('gives way in the title first', () => {
+    expect(text(at(50))).toBe('r#5316 cut the 8.…  #5320 dft ◐  running  12m  48k');
+    expect(text(at(30))).toBe('r#5316  #5320 dft ◐  running  12m  48k');
+  });
+
+  it('closes its colors without a full reset, and links the reference', () => {
+    expect(ansi([{ text: 'a', bold: true, url: 'u' }, { text: 'b', color: 'red' }])).toBe('\x1b]8;;u\x1b\\\x1b[1ma\x1b[22m\x1b]8;;\x1b\\\x1b[31mb\x1b[39m');
   });
 });

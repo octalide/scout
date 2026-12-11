@@ -1,6 +1,6 @@
 import { isDone, isPassing, verdictOf } from './checks.ts';
 import { describeScope } from './scope.ts';
-import type { Check, Forge, Issue, Job, Pull, RepoName, Run, ScoutEvent, Subscription } from './types.ts';
+import type { Check, Issue, Job, Pull, Run, ScoutEvent, Subscription } from './types.ts';
 import { conditionText, type EntryRow, entryName } from './queue.ts';
 import type { Loop } from './work.ts';
 
@@ -10,6 +10,13 @@ export function ago(ms: number, now: number): string {
   if (s < 3600) return `${Math.round(s / 60)}m`;
   if (s < 86_400) return `${Math.round(s / 3600)}h`;
   return `${Math.round(s / 86_400)}d`;
+}
+
+// a token count as a few characters: 950, 48k, 1.2M
+export function tokens(n: number): string {
+  if (n < 1000) return String(n);
+  if (n < 1_000_000) return `${Math.round(n / 1000)}k`;
+  return `${(n / 1_000_000).toFixed(1)}M`;
 }
 
 export function checkSummary(checks: readonly Check[]): string {
@@ -36,12 +43,16 @@ export function loopName(l: Loop): string {
   return l.id === undefined ? 'main' : (l.name ?? l.description);
 }
 
-// the issues a loop works on, as its row in the agent list says them: one with its title, several by reference
-export function issuesTag(issues: readonly { repo: RepoName; number: number }[], forges: ReadonlyMap<RepoName, Forge>, width = 48): string {
-  const refs = issues.map((i) => `${i.repo}#${i.number}`);
-  if (refs.length !== 1) return refs.join(', ');
-  const title = forges.get(issues[0]!.repo)?.issues.find((x) => x.number === issues[0]!.number)?.title;
-  return title ? `${refs[0]} ${title.length > width ? `${title.slice(0, width - 1)}…` : title}` : refs[0]!;
+// text from a forge or a model, as one line
+export const oneLine = (s: string): string => s.replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ').trim();
+
+// what a loop works on, as the words beside its name in the agent list: one entry with its title, several by name
+export function workTag(rows: readonly EntryRow[], width = 48): string {
+  const one = rows.length === 1 ? rows[0] : undefined;
+  if (!one) return rows.map((r) => entryName(r.entry)).join(', ');
+  const t = oneLine(one.title);
+  const title = t.length > width ? `${t.slice(0, width - 1)}…` : t;
+  return one.entry.issue ? `${entryName(one.entry)}${one.issue ? ` ${title}` : ''}` : title;
 }
 
 const clock = (ms: number) => new Date(ms).toISOString().slice(11, 16);

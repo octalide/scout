@@ -170,6 +170,8 @@ export type ScoutEntry = {
   note?: string;
   // queue: the queue tool put it there; loop: a loop took up the issue first, on its branch or named for it
   source: 'queue' | 'loop';
+  // the agent ids queue start gave it to; an agent holds one entry at most, the one it was last given
+  agents?: string[];
   addedAt: number;
   startedAt?: number;
   doneAt?: number;
