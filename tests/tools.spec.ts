@@ -22,6 +22,7 @@ function env(f: Forge) {
     rows: async () => rowsOf(state.queue, new Map([[f.repo, f]]), [], []),
     feed: async () => [],
     id: () => `w${++n}`,
+    spend: async () => ({ calls: 2, input: 1500, output: 12 }),
     agents: async () => [{ id: 'a1', name: 'integrator', status: 'running' }, { id: 'a2', name: 'twin', status: 'running' }, { id: 'a3', name: 'twin', status: 'running' }],
   };
   return { e, state };

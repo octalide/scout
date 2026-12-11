@@ -1,6 +1,6 @@
 import { isDone, isPassing, verdictOf } from './checks.ts';
 import { describeScope } from './scope.ts';
-import type { Check, Issue, Job, Pull, Run, ScoutEvent, Subscription } from './types.ts';
+import type { Check, Issue, Job, Pull, Run, ScoutEvent, Spend, Subscription } from './types.ts';
 import { conditionText, type EntryRow, entryName } from './queue.ts';
 import type { Loop } from './work.ts';
 
@@ -46,14 +46,21 @@ export function loopName(l: Loop): string {
 // text from a forge or a model, as one line
 export const oneLine = (s: string): string => s.replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ').trim();
 
-// what a loop works on, as the words beside its name in the agent list: one entry with its title, several by name
+// the mark that leads work a model inferred
+export const INFERRED = '~';
+
+// what a loop works on, as the words beside its name in the agent list: one entry with its title, several by name.
+// inferred work is marked
 export function workTag(rows: readonly EntryRow[], width = 48): string {
   const one = rows.length === 1 ? rows[0] : undefined;
   if (!one) return rows.map((r) => entryName(r.entry)).join(', ');
   const t = oneLine(one.title);
   const title = t.length > width ? `${t.slice(0, width - 1)}…` : t;
-  return one.entry.issue ? `${entryName(one.entry)}${one.issue ? ` ${title}` : ''}` : title;
+  return `${one.inferred ? INFERRED : ''}${one.entry.issue ? `${entryName(one.entry)}${one.issue ? ` ${title}` : ''}` : title}`;
 }
+
+// the loops on an entry by name, those a model inferred marked
+export const loopNames = (row: EntryRow): string[] => [...row.loops.map(loopName), ...row.guessed.map((l) => `${INFERRED}${loopName(l)}`)];
 
 const clock = (ms: number) => new Date(ms).toISOString().slice(11, 16);
 
@@ -65,7 +72,7 @@ export function entryLine(row: EntryRow, now: number): string {
   const parts = [
     when.trim(),
     e.when && e.doneAt === undefined ? conditionText(e.when) : '',
-    row.loops.length ? `on it: ${row.loops.map(loopName).join(', ')}` : '',
+    row.loops.length || row.guessed.length ? `on it: ${loopNames(row).join(', ')}` : '',
     row.branch ?? '',
     pull ? `pr #${pull.number} ${pull.state === 'open' ? (pull.draft ? 'draft' : 'ready') : pull.state}` : '',
     pull?.state === 'open' ? checkSummary(row.checks) : '',
@@ -107,6 +114,12 @@ export function runLine(r: Run, now: number): string {
 export function subscriptionLine(s: Subscription, now: number): string {
   const until = s.until === undefined ? '' : typeof s.until === 'string' ? ` until ${s.until}` : ` until ${s.until.at}`;
   return `${s.id} ${describeScope(s)} · ci ${s.ci}${s.tags ? ` · tags ${s.tags.join(',')}` : ''}${s.bots ? ' · bots' : ''}${s.sha ? ` · head ${s.sha.slice(0, 7)}` : ''}${until} · to ${s.agent ? `agent ${s.agent}` : 'main'} · ${ago(s.createdAt, now)} old`;
+}
+
+// what inferring agents' work has spent this session
+export function spendLine(s: Spend | undefined): string {
+  if (!s) return 'inference: off';
+  return `inference: ${s.calls} call${s.calls === 1 ? '' : 's'}, ${tokens(s.input)} in, ${tokens(s.output)} out`;
 }
 
 export function eventLine(e: ScoutEvent, now: number): string {

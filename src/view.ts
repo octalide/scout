@@ -1,5 +1,5 @@
 import { isDone } from './checks.ts';
-import { ago, loopName, oneLine, tokens } from './format.ts';
+import { ago, INFERRED, loopNames, oneLine, tokens } from './format.ts';
 import { describeScope } from './scope.ts';
 import type { RepoName, ScoutEvent, Subscription, Verdict } from './types.ts';
 import { conditionText, type EntryRow } from './queue.ts';
@@ -111,7 +111,7 @@ function prText(row: EntryRow): string {
 }
 
 function agentText(row: EntryRow): string {
-  const [first, ...rest] = row.loops.map(loopName);
+  const [first, ...rest] = loopNames(row);
   return first ? `${first}${rest.length ? ` +${rest.length}` : ''}` : '';
 }
 
@@ -127,7 +127,7 @@ function activeRows(row: EntryRow, owners: number, l: Layout): Row[] {
 }
 
 function queuedRow(row: EntryRow, k: number, owners: number, l: Layout): Row {
-  return linked(tableRow(l, { text: String(k + 1), dim: true }, { text: nameOf(row, owners), bold: row.entry.issue !== undefined }, titleCell(row), { text: row.entry.issue ? '' : conditionShort(row), dim: true }, { text: '' }, { text: '' }), urlOf(row));
+  return linked(tableRow(l, { text: String(k + 1), dim: true }, { text: nameOf(row, owners), bold: row.entry.issue !== undefined }, titleCell(row), { text: row.entry.issue ? '' : conditionShort(row), dim: true }, { text: '' }, { text: agentText(row), color: 'cyan' }), urlOf(row));
 }
 
 // a finished entry, with how long ago it finished at the end of its title
@@ -315,12 +315,15 @@ const AGENT_PR = 2 + PR_W + 2;
 const TAIL = 2 + STATUS_W + 2 + 3 + 2 + 4;
 
 const spans = (rows: readonly EntryRow[]): boolean => rows.length !== 1 || !rows[0]!.entry.issue;
-const spanText = (rows: readonly EntryRow[]): string => rows.map((r) => (r.entry.issue ? nameOf(r, 1) : oneLine(r.title))).join(', ');
+// inferred work is led by its mark
+const mark = (rows: readonly EntryRow[]): string => (rows.length === 1 && rows[0]!.inferred ? INFERRED : '');
+const refText = (r: EntryRow): string => `${mark([r])}${nameOf(r, 1)}`;
+const spanText = (rows: readonly EntryRow[]): string => `${mark(rows)}${rows.map((r) => (r.entry.issue ? nameOf(r, 1) : oneLine(r.title))).join(', ')}`;
 
 // one layout from the work of every agent row scout draws, for a top-level row of `cols` columns
 export function agentLayout(all: readonly (readonly EntryRow[])[], cols: number): AgentLayout {
   const single = all.filter((rows) => !spans(rows)).map((rows) => rows[0]!);
-  const name = Math.min(NAME_MAX, Math.max(1, ...single.map((r) => nameOf(r, 1).length)));
+  const name = Math.min(NAME_MAX, Math.max(1, ...single.map((r) => refText(r).length)));
   const pr = all.some((rows) => rows.length === 1 && rows[0]!.pull !== undefined);
   const room = cols - name - 1 - (pr ? AGENT_PR : 0) - TAIL;
   return { name, title: Math.max(0, room), pr };
@@ -330,14 +333,16 @@ export function agentLayout(all: readonly (readonly EntryRow[])[], cols: number)
 const cell = (s: string, n: number): string => (n <= 0 ? '' : clip(s, n).padEnd(n));
 
 // an agent's row in the shared layout: what it is on and its title, its pr and ci mark, then its status, age and tokens.
-// a nested row's title is narrower by its indent, so the later columns line up with the top level's
+// a nested row's title is narrower by its indent, so the later columns line up with the top level's. inferred work is
+// marked and drawn dim
 export function agentRow(a: AgentRowInput, l: AgentLayout): Row {
   const one = a.rows.length === 1 ? a.rows[0] : undefined;
   const title = Math.max(0, l.title - 2 * a.depth);
   const link = one ? linkOf(one) : {};
+  const tone = one?.inferred ? { dim: true } : { bold: true };
   const head: Row = spans(a.rows)
-    ? [{ text: cell(spanText(a.rows), l.name + 1 + title), bold: true, ...link }]
-    : [{ text: cell(nameOf(one!, 1), l.name), bold: true, ...link }, { text: ` ${cell(oneLine(one!.title), title)}` }];
+    ? [{ text: cell(spanText(a.rows), l.name + 1 + title), ...tone, ...link }]
+    : [{ text: cell(refText(one!), l.name), ...tone, ...link }, { text: ` ${cell(oneLine(one!.title), title)}`, ...(one!.inferred ? { dim: true } : {}) }];
   const mid: Row = [];
   if (l.pr) {
     const p = one?.pull;

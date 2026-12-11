@@ -1,6 +1,6 @@
 import { isDone, isPassing, verdictOf } from './checks.ts';
 import { isRepoName } from './repo.ts';
-import type { Check, Condition, Entry, Forge, Issue, Job, Pull, RepoName, ScoutEvent, Verdict } from './types.ts';
+import type { Check, Condition, Entry, Forge, Guess, Issue, Job, Pull, RepoName, ScoutEvent, Verdict } from './types.ts';
 import { globMatch } from './watch.ts';
 import { isLive, issueOfBranch, type Loop, namedRefs, pullFor, type Seat, seatIssues } from './work.ts';
 
@@ -115,21 +115,37 @@ export function assign(queue: readonly Entry[], ids: ReadonlySet<string>, agent:
 
 type Ref = { repo: RepoName; number: number };
 
-// what a seat works on: the entries its agent was given, else the issue its branch names and the open issues its
-// agent's name or description names. an assignment is optional and, once made, outranks what the agent was named for
-export type Work = { held: Entry[]; issues: Ref[] };
+// agent id -> what a small model last read it as working on
+export type Guesses = Readonly<Record<string, Guess>>;
 
-export function workOf(s: Seat, queue: readonly Entry[], forges: ReadonlyMap<RepoName, Forge>): Work {
+// what a seat works on: the entries its agent was given, else the issue its branch names and the open issues its
+// agent's name or description names, else what a model inferred. an assignment is optional and, once made, outranks
+// what the agent was named for. an inference is advisory: it labels and never starts, and any other source replaces it
+export type Work = { held: Entry[]; issues: Ref[]; guess?: { entry: Entry } | { text: string } };
+
+export function workOf(s: Seat, queue: readonly Entry[], forges: ReadonlyMap<RepoName, Forge>, guesses: Guesses = {}): Work {
   const held = heldBy(queue, s.loop.id);
-  return held.length ? { held, issues: [] } : { held, issues: seatIssues(s, openIssue(forges)) };
+  if (held.length) return { held, issues: [] };
+  const issues = seatIssues(s, openIssue(forges));
+  const g = issues.length || s.loop.id === undefined ? undefined : guesses[s.loop.id];
+  // an inferred entry counts while it is open
+  const entry = g?.entry !== undefined ? queue.find((e) => e.id === g.entry && stateOf(e) !== 'done') : undefined;
+  return entry ? { held, issues, guess: { entry } } : g?.text ? { held, issues, guess: { text: g.text } } : { held, issues };
 }
 
+// whether a source above inference already says what a seat is on, so a model is not asked
+export const settled = (w: Work): boolean => w.held.length > 0 || w.issues.length > 0;
+
 // the rows an agent's work reads as: its held entries, else the entry of each issue it is on (the bare issue before the
-// queue holds one)
-export function agentRows(s: Seat, queue: readonly Entry[], forges: ReadonlyMap<RepoName, Forge>, seats: readonly Seat[]): EntryRow[] {
-  const w = workOf(s, queue, forges);
+// queue holds one), else what was inferred, marked so
+export function agentRows(s: Seat, queue: readonly Entry[], forges: ReadonlyMap<RepoName, Forge>, seats: readonly Seat[], guesses: Guesses = {}): EntryRow[] {
+  const w = workOf(s, queue, forges, guesses);
+  if (w.guess) {
+    const e = 'entry' in w.guess ? w.guess.entry : { id: '', text: w.guess.text, source: 'loop' as const, addedAt: 0 };
+    return [{ ...rowOf(e, forges, seats, [], queue, guesses), inferred: true }];
+  }
   const entries = w.held.length ? w.held : w.issues.map((i) => queue.find((e) => stateOf(e) !== 'done' && e.issue?.repo === i.repo && e.issue.number === i.number) ?? { id: '', issue: i, source: 'loop' as const, addedAt: 0 });
-  return entries.map((e) => rowOf(e, forges, seats, [], queue));
+  return entries.map((e) => rowOf(e, forges, seats, [], queue, guesses));
 }
 
 // what the forge says finished an open entry, and when
@@ -186,6 +202,10 @@ export type EntryRow = {
   // jobs of the pr head's runs that are running or failed, with their current step
   jobs: Job[];
   loops: Loop[];
+  // live loops a model inferred are on it, which no other source places
+  guessed: Loop[];
+  // the row is an agent's inferred work rather than what it was given or named for
+  inferred?: true;
   branch?: string;
   last?: ScoutEvent;
 };
@@ -198,7 +218,7 @@ export function eventFor(entry: Entry, pull: Pull | undefined, e: ScoutEvent): b
   return false;
 }
 
-export function rowOf(entry: Entry, forges: ReadonlyMap<RepoName, Forge>, seats: readonly Seat[], feed: readonly ScoutEvent[], queue: readonly Entry[] = [entry]): EntryRow {
+export function rowOf(entry: Entry, forges: ReadonlyMap<RepoName, Forge>, seats: readonly Seat[], feed: readonly ScoutEvent[], queue: readonly Entry[] = [entry], guesses: Guesses = {}): EntryRow {
   const f = entry.issue ? forges.get(entry.issue.repo) : undefined;
   const n = entry.issue?.number;
   const issue = entry.issue ? issueIn(forges, entry.issue) : undefined;
@@ -207,12 +227,16 @@ export function rowOf(entry: Entry, forges: ReadonlyMap<RepoName, Forge>, seats:
   const runs = new Set(checks.map((c) => c.run).filter((r): r is number => r !== undefined));
   const jobs = (f?.runs ?? []).filter((r) => runs.has(r.id)).flatMap((r) => r.jobs ?? []).filter((j) => !isDone(j.state) || !isPassing(j.state));
   const i = entry.issue;
-  const on = seats.filter((s) => {
-    if (!isLive(s.loop)) return false;
-    const w = workOf(s, queue, forges);
-    if (w.held.length) return w.held.some((h) => h.id === entry.id);
-    return i !== undefined && (w.issues.some((x) => x.repo === i.repo && x.number === i.number) || (s.repo === i.repo && s.branch !== undefined && s.branch === pull?.head));
-  });
+  const on: Seat[] = [];
+  const guessed: Loop[] = [];
+  for (const s of seats) {
+    if (!isLive(s.loop)) continue;
+    const w = workOf(s, queue, forges, guesses);
+    if (w.held.length) {
+      if (w.held.some((h) => h.id === entry.id)) on.push(s);
+    } else if (i !== undefined && (w.issues.some((x) => x.repo === i.repo && x.number === i.number) || (s.repo === i.repo && s.branch !== undefined && s.branch === pull?.head))) on.push(s);
+    else if (w.guess && 'entry' in w.guess && w.guess.entry.id === entry.id) guessed.push(s.loop);
+  }
   const last = [...feed].reverse().find((e) => eventFor(entry, pull, e));
   // a named agent's branch may be any; only one that names the issue is its branch
   const branch = pull?.head ?? on.find((s) => s.branch !== undefined && n !== undefined && issueOfBranch(s.branch) === n)?.branch;
@@ -226,13 +250,14 @@ export function rowOf(entry: Entry, forges: ReadonlyMap<RepoName, Forge>, seats:
     checks,
     jobs,
     loops: on.map((s) => s.loop),
+    guessed,
     ...(branch ? { branch } : {}),
     ...(last ? { last } : {}),
   };
 }
 
-export function rowsOf(queue: readonly Entry[], forges: ReadonlyMap<RepoName, Forge>, seats: readonly Seat[], feed: readonly ScoutEvent[]): EntryRow[] {
-  return queue.map((e) => rowOf(e, forges, seats, feed, queue));
+export function rowsOf(queue: readonly Entry[], forges: ReadonlyMap<RepoName, Forge>, seats: readonly Seat[], feed: readonly ScoutEvent[], guesses: Guesses = {}): EntryRow[] {
+  return queue.map((e) => rowOf(e, forges, seats, feed, queue, guesses));
 }
 
 // the repositories worth polling: those of open entries and their conditions, the subscriptions, the live loops and

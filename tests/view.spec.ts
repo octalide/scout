@@ -119,6 +119,19 @@ describe('agentRow', () => {
     expect(draw(parser!, 60, 1).indexOf('running')).toBe(draw(parser!, 60).indexOf('running') - 2);
   });
 
+  it('marks inferred work in the shared columns and draws it dim', () => {
+    const guessed = release!.map((r) => ({ ...r, inferred: true as const }));
+    const l = agentLayout([guessed, parser!, step!], 100);
+    const r = agentRow({ rows: guessed, status: 'running', startTime: T0 - 12 * 60_000, tokenCount: 48_200, now: T0, depth: 0 }, l);
+    expect(text(r)).toMatch(/^~r#5316 cut the 8\.0\.2 release from main +#5320 dft  ◐  running  12m   48k$/);
+    expect(text(r).length).toBe(100);
+    expect(text(agentRow({ rows: parser!, status: 'running', startTime: T0 - 12 * 60_000, tokenCount: 48_200, now: T0, depth: 0 }, l))).toMatch(/^r#7 {5}parser/);
+    expect(r[0]).toMatchObject({ dim: true });
+    expect(r[0]?.bold).toBeUndefined();
+    const s = step!.map((x) => ({ ...x, inferred: true as const }));
+    expect(text(agentRow({ rows: s, status: 'running', startTime: T0, tokenCount: 0, now: T0, depth: 0 }, l))).toMatch(/^~8\.0\.2 release /);
+  });
+
   it('closes its colors without a full reset, and links the reference', () => {
     expect(ansi([{ text: 'a', bold: true, url: 'u' }, { text: 'b', color: 'red' }])).toBe('\x1b]8;;u\x1b\\\x1b[1ma\x1b[22m\x1b]8;;\x1b\\\x1b[31mb\x1b[39m');
   });
