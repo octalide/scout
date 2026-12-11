@@ -208,7 +208,7 @@ async function inferOnce($: $, r: Runtime, id: string): Promise<void> {
 }
 
 // inferences kept only for agents no other source places, and asked for an agent whose progress summary moved since
-// its last one. a turn's end asks too, from its own hook
+// its last one (an agent with no summary yet reads as its description). a turn's end asks too, from its own hook
 async function inferences($: $, r: Runtime, queue: readonly Entry[]): Promise<void> {
   const guesses = await read($, guessesAtom);
   const open = new Set<string>();
@@ -217,7 +217,7 @@ async function inferences($: $, r: Runtime, queue: readonly Entry[]): Promise<vo
     if (id === undefined || settled(workOf(s, queue, r.forges))) continue;
     open.add(id);
     const g = guesses[id];
-    if (r.infer && isLive(s.loop) && g?.label !== s.loop.label) void infer($, r, id);
+    if (r.infer && isLive(s.loop) && !r.inferring.has(id) && (g?.label ?? s.loop.description) !== s.loop.label) void infer($, r, id);
   }
   if (Object.keys(guesses).some((id) => !open.has(id))) await update($, guessesAtom, (cur) => Object.fromEntries(Object.entries(cur).filter(([id]) => open.has(id))));
 }

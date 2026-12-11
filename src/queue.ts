@@ -121,12 +121,15 @@ export type Guesses = Readonly<Record<string, Guess>>;
 // what a seat works on: the entries its agent was given, else the issue its branch names and the open issues its
 // agent's name or description names, else what a model inferred. an assignment is optional and, once made, outranks
 // what the agent was named for. an inference is advisory: it labels and never starts, and any other source replaces it
-export type Work = { held: Entry[]; issues: Ref[]; guess?: { entry: Entry } | { text: string } };
+export type Work = { held: Entry[]; issues: Ref[]; onPull?: true; guess?: { entry: Entry } | { text: string } };
 
 export function workOf(s: Seat, queue: readonly Entry[], forges: ReadonlyMap<RepoName, Forge>, guesses: Guesses = {}): Work {
   const held = heldBy(queue, s.loop.id);
   if (held.length) return { held, issues: [] };
   const issues = seatIssues(s, openIssue(forges));
+  // a branch that names no issue still places a seat when it is an open entry's pr head
+  const f = s.repo ? forges.get(s.repo) : undefined;
+  if (!issues.length && f && s.branch !== undefined && queue.some((e) => stateOf(e) !== 'done' && e.issue !== undefined && e.issue.repo === s.repo && pullFor(e.issue.number, f.pulls)?.head === s.branch)) return { held, issues, onPull: true };
   const g = issues.length || s.loop.id === undefined ? undefined : guesses[s.loop.id];
   // an inferred entry counts while it is open
   const entry = g?.entry !== undefined ? queue.find((e) => e.id === g.entry && stateOf(e) !== 'done') : undefined;
@@ -134,7 +137,7 @@ export function workOf(s: Seat, queue: readonly Entry[], forges: ReadonlyMap<Rep
 }
 
 // whether a source above inference already says what a seat is on, so a model is not asked
-export const settled = (w: Work): boolean => w.held.length > 0 || w.issues.length > 0;
+export const settled = (w: Work): boolean => w.held.length > 0 || w.issues.length > 0 || w.onPull === true;
 
 // the rows an agent's work reads as: its held entries, else the entry of each issue it is on (the bare issue before the
 // queue holds one), else what was inferred, marked so

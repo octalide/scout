@@ -22,6 +22,12 @@ describe('paneRows', () => {
   ];
   const rows = rowsOf(queue, new Map([['o/r', f]]), [{ cwd: '/w', repo: 'o/r', branch: 'feat/1', loop: { id: 'a', name: 'fixer', description: 'fix', status: 'running' } }], []);
 
+  it('names a loop a model inferred on a waiting entry, marked', () => {
+    const guessed = rowsOf(queue, new Map([['o/r', f]]), [{ cwd: '/w', repo: 'o/r', branch: 'main', loop: { id: 'b', name: 'scout', description: 'look', status: 'running' } }], [], { b: { label: 'x', at: T0, entry: 'q3' } });
+    const out = paneRows({ rows: guessed, feed: [], now: T0, height: 40, cols: 80 }, 'next').map(text);
+    expect(out.at(-1)).toMatch(/release 0\.2\.0 .* ~scout$/);
+  });
+
   it('draws the last few done, what is under way, what waits, then the events that fit', () => {
     const out = paneRows({ rows, feed: [{ id: 'e', kind: 'issue', repo: 'o/r', at: T0, tags: ['opened'], text: 'issue #3 opened' }], now: T0 + 60_000, height: 40, cols: 80 }).map(text);
     expect(out).toEqual([

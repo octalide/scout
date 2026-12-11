@@ -108,6 +108,14 @@ describe('inference', () => {
     expect(rowsOf(q, forges(f), [named], [], g('c'))[0]?.guessed).toEqual([]);
   });
 
+  it('leaves a seat on an open entry\'s pr head to that entry', () => {
+    const fp = forge({ issues: [issue(8)], pulls: [pull(30, { head: 'parser-work', closes: [8] })] });
+    const onHead = seat('parser-work', agent('d'));
+    const g = { d: { label: 'x', at: T0, entry: 'q1' } };
+    expect(settled(workOf(onHead, q, forges(fp), g))).toBe(true);
+    expect(rowsOf(q, forges(fp), [onHead], [], g).map((r) => [r.entry.id, r.loops.map((l) => l.id), r.guessed.map((l) => l.id)])).toEqual([['q1', [], []], ['q2', ['d'], []], ['q3', [], []]]);
+  });
+
   it('drops an inferred entry once it finishes or leaves the queue, and never labels the main loop', () => {
     expect(agentRows(loose, q, forges(f), [], { a: { label: 'x', at: T0, entry: 'q3' } })).toEqual([]);
     expect(agentRows(loose, q, forges(f), [], { a: { label: 'x', at: T0, entry: 'q9' } })).toEqual([]);

@@ -6,10 +6,11 @@ type On = Parameters<TestBody>[1];
 
 // the engine beneath the mod: a checkout of o/r on main, agents as the test lists them, a fake github, a small model
 // that answers what `reply` holds, and a record of what the mod sends, submits and asks the model
-function engine(on: On, agents: { id: string; status: string; description?: string; label?: string }[], reply = 'none') {
+function engine(on: On, agents: { id: string; status: string; description?: string; label?: string }[], reply = 'none', gate: Promise<void> = Promise.resolve()) {
   const gh = fakeGitHub();
   const out = { sent: [] as { to: unknown; text: string }[], submitted: [] as string[], asked: [] as { model: string; prompt: string }[] };
-  on('model.complete', (_, e) => {
+  on('model.complete', async (_, e) => {
+    await gate;
     out.asked.push({ model: e.model ?? '', prompt: typeof e.prompt === 'string' ? e.prompt : '' });
     return { value: { isAnswered: true, text: reply, usage: { input_tokens: 400, output_tokens: 5, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } } };
   });
@@ -172,6 +173,21 @@ test('an agent no source places is labelled with the entry a small model infers,
   await $.ui.render(row('A'));
   expect(drawn.get('A')?.label).toBe('8.0.2 release · reading files');
   expect(out.asked.length).toBe(asked);
+});
+
+test('a tick during a call asks nothing more, and an agent with no summary yet is not asked', async ($, on) => {
+  const agents = [{ id: 'A', status: 'running', label: 'Reading' }, { id: 'B', status: 'running' }];
+  let release = () => {};
+  const held = new Promise<void>((done) => (release = done));
+  const { out } = engine(on, agents, 'none', held);
+  const clock = mock.clock(on, { now: T0 });
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true });
+  await clock.settle();
+  await clock.advance(20_000);
+  release();
+  await clock.advance(10_000);
+  expect(out.asked.length).toBe(1);
+  expect(out.asked[0]?.prompt).toContain('<progress>Reading</progress>');
 });
 
 test('a turn end asks again', async ($, on) => {
