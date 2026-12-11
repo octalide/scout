@@ -6,7 +6,7 @@ import { busy, RepoPoller } from '../src/poller.ts';
 import { repoOfRemote } from '../src/repo.ts';
 import { describeScope } from '../src/scope.ts';
 import { TOOLS, type ToolEnv } from '../src/tools.ts';
-import { paneRows, type Row, statusText } from '../src/view.ts';
+import { paneRows, type Row, statusText, type Tab, TABS, tabCounts } from '../src/view.ts';
 import { knownIssue, pinnedOf, reconcile, reposOf, rowsOf } from '../src/queue.ts';
 import type { Entry, Forge, Letter, RepoName, ScoutEvent, Subscription } from '../src/types.ts';
 import { endedBy, expired, matches, retiredBy } from '../src/watch.ts';
@@ -32,6 +32,7 @@ const feedAtom = atom({ plugin: 'scout', key: 'feed' } as const, [] as ScoutEven
 const subsAtom = atom({ plugin: 'scout', key: 'subscriptions' } as const, [] as Subscription[], { shape: 'subscriptions-1' });
 const lettersAtom = atom({ plugin: 'scout', key: 'letters' } as const, [] as Letter[], { shape: 'letters-1' });
 const stampAtom = atom({ plugin: 'scout', key: 'stamp' } as const, 0);
+const tabAtom = atom({ plugin: 'scout', key: 'tab' } as const, 'all' as Tab);
 const forgeFamily = atom({ plugin: 'scout', key: 'forge' } as const, null as Forge | null, { shape: 'forge-1' });
 
 // what one load of the module holds in memory: the client, its pollers and where each loop sits. everything that must
@@ -228,15 +229,34 @@ function mailbox($: $): Mailbox {
 }
 
 // rows of segments as text lines, each cut to the pane's width
-function drawRows($: $, e: Parameters<$['ui']['resolve']>[0], rows: Row[]) {
-  const { Box, Text } = $.ui.resolve(e);
+// one row of the pane: a button when it copies a link or opens a tab, plain text otherwise
+function drawRow($: $, e: Parameters<$['ui']['resolve']>[0], row: Row, key: string) {
+  const { Button, Text } = $.ui.resolve(e);
+  const parts = row.map((g) => <Text {...(g.color ? { color: g.color } : {})} dimColor={g.dim ?? false} bold={g.bold ?? false}>{g.text}</Text>);
+  const url = row.find((g) => g.url)?.url;
+  const to = row.find((g) => g.to)?.to;
+  if (url) return <Button key={key} plain onPress={(press) => $.ui.copy({ text: url, surface: press.surface })}>{parts}</Button>;
+  if (to) return <Button key={key} plain onPress={() => update($, tabAtom, () => to)}>{parts}</Button>;
+  return <Text wrap="truncate-end">{row.length ? parts : ' '}</Text>;
+}
+
+// the pane: the tab bar and a rule held at the top, and the tab's rows in the part that scrolls
+function drawPane($: $, e: Parameters<$['ui']['resolve']>[0], tab: Tab, counts: Record<Exclude<Tab, 'all'>, number>, rows: Row[], cols: number) {
+  const { Box, Button, Text } = $.ui.resolve(e);
   return (
     <Box flexDirection="column">
-      {rows.map((row) => (
-        <Text wrap="truncate-end">
-          {row.length ? row.map((s) => <Text {...(s.color ? { color: s.color } : {})} dimColor={s.dim ?? false} bold={s.bold ?? false}>{s.text}</Text>) : ' '}
-        </Text>
-      ))}
+      <Box flexDirection="row">
+        {TABS.map((t, k) => (
+          <Box flexDirection="row">
+            {k ? <Text> </Text> : null}
+            <Button key={`tab:${t}`} plain hotkey={String(k + 1)} dimColor={t !== tab} label={t === 'all' ? t : `${t} ${counts[t]}`} onPress={() => update($, tabAtom, () => t)} />
+          </Box>
+        ))}
+      </Box>
+      <Text dimColor>{'─'.repeat(Math.max(1, cols))}</Text>
+      <Box flexDirection="column" overflowY="scroll">
+        {rows.map((row, k) => drawRow($, e, row, `${tab}:${k}`))}
+      </Box>
     </Box>
   );
 }
@@ -306,8 +326,9 @@ export const register: Register = (on) => {
     const feed = await read($, feedAtom);
     const subs = await read($, subsAtom);
     const problems = pollProblems(r.schedule, reposOf(queue, subs.map((s) => s.repo), r.seats));
-    const rows = paneRows({ rows: rowsOf(queue, r.forges, r.seats, feed), feed, subs, now: await $.clock.now(), height: Math.max(8, e.props.scroll.bodyRows), cols: e.props.bodyColumns, ...problems });
-    return drawRows($, e, rows);
+    const tab = await read($, tabAtom);
+    const input = { rows: rowsOf(queue, r.forges, r.seats, feed), feed, subs, now: await $.clock.now(), height: Math.max(8, e.props.scroll.bodyRows - 2), cols: e.props.bodyColumns, ...problems };
+    return drawPane($, e, tab, tabCounts(input), paneRows(input, tab), e.props.bodyColumns);
   });
 
   on('command.run', { command: PLUGIN }, async ($) => {

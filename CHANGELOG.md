@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.0
+
+- The pane has tabs: all, done, now, next, watching and events, each with its count, fixed at the top. Press one with a click, or with its digit while the pane has focus. Every tab but `all` lists every entry of its section in a part that scrolls, done and events newest first.
+- In the overview, a section heading opens its tab, and `›` marks one cut short.
+- A row with a link (an issue, a pr, an event) copies it when pressed (#32).
+
 ## 0.2.4
 
 - Only the newest run of each workflow speaks for a pr's head. A run cancelled by a rerun or a base change no longer turns a passing pr into a CI failure (#30).
