@@ -6,13 +6,13 @@ import { busy, RepoPoller } from '../src/poller.ts';
 import { repoOfRemote } from '../src/repo.ts';
 import { describeScope } from '../src/scope.ts';
 import { TOOLS, type ToolEnv } from '../src/tools.ts';
-import { paneRows, type Row, statusText, type Tab, TABS, tabCounts, tabTitle } from '../src/view.ts';
-import { knownIssue, pinnedOf, reconcile, reposOf, rowsOf } from '../src/queue.ts';
+import { agentRow, ansi, paneRows, type Row, statusText, type Tab, TABS, tabCounts, tabTitle } from '../src/view.ts';
+import { agentRows, pinnedOf, reconcile, reposOf, rowsOf } from '../src/queue.ts';
 import type { Entry, Forge, Letter, RepoName, ScoutEvent, Subscription } from '../src/types.ts';
 import { endedBy, expired, matches, retiredBy } from '../src/watch.ts';
 import { afterPoll, pollProblems, type Schedule } from '../src/schedule.ts';
-import { issuesTag } from '../src/format.ts';
-import { type Seat, seatIssues } from '../src/work.ts';
+import { workTag } from '../src/format.ts';
+import type { Seat } from '../src/work.ts';
 
 type $ = EngineInterface;
 
@@ -22,6 +22,8 @@ const TICK_MS = 5_000;
 // a check that has run this long unfinished is told as stalled
 const STALL_MS = 60 * 60_000;
 const FEED_MAX = 200;
+// an agent row's width where the surface measures none
+const ROW_COLS = 100;
 // the branches a whole-repository subscription hears failed runs on, besides the default branch
 const LASTING = ['main', 'master', 'dev'];
 
@@ -80,7 +82,7 @@ function client($: $): GitHub {
 async function seatsOf($: $, r: Runtime): Promise<Seat[]> {
   const loops: { cwd: string; loop: Seat['loop'] }[] = [{ cwd: await $.session.cwd(), loop: { description: 'main', status: 'running' } }];
   for (const a of await $.agent.list()) {
-    loops.push({ cwd: a.cwd, loop: { id: a.id, ...(a.name ? { name: a.name } : {}), description: a.description, status: a.status, label: a.label } });
+    loops.push({ cwd: a.cwd, loop: { id: a.id, ...(a.name ? { name: a.name } : {}), description: a.description, status: a.status, label: a.label, ...(a.parentId ? { parentId: a.parentId } : {}) } });
   }
   const out: Seat[] = [];
   for (const { cwd, loop } of loops) {
@@ -209,6 +211,7 @@ function toolEnv($: $, r: Runtime, now: number): ToolEnv {
     rows: async () => rowsOf(await read($, queueAtom), r.forges, r.seats, await read($, feedAtom)),
     feed: () => read($, feedAtom),
     id: () => `w${crypto.randomUUID().slice(0, 6)}`,
+    agents: async () => (await $.agent.list()).map((a) => ({ id: a.id, ...(a.name ? { name: a.name } : {}), status: a.status })),
   };
 }
 
@@ -310,13 +313,23 @@ export const register: Register = (on) => {
     }).catch(() => ({ deny: 'scout failed inside its tool hook' }));
   }
 
-  // an agent's row in the agent list leads with the issues it works on, by its branch or as it was named
-  on('ui.render', { component: 'AgentRow' }, ($, e, next) => {
-    const seat = rt?.seats.find((s) => s.loop.id === e.props.id);
-    const issues = seat && rt ? seatIssues(seat, knownIssue(rt.forges)) : [];
-    if (!rt || !issues.length) return next(e);
-    const tag = issuesTag(issues, rt.forges);
-    return next({ ...e, props: { ...e.props, label: e.props.label.startsWith(tag) ? e.props.label : `${tag} · ${e.props.label}` } });
+  // an agent's row in the agent list says what it is on, its pr and ci, then its status, age and tokens. an agent scout
+  // knows nothing of keeps the engine's row, and a body the person's settings set is left as it is
+  on('ui.render', { component: 'AgentRow' }, async ($, e, next) => {
+    const r = rt;
+    if (!r) return next(e);
+    await read($, stampAtom);
+    const queue = await read($, queueAtom);
+    const seat = r.seats.find((s) => s.loop.id === e.props.id);
+    const rows = seat ? agentRows(seat, queue, r.forges, r.seats) : [];
+    if (!rows.length) return next(e);
+    const tag = workTag(rows);
+    const label = e.props.label.startsWith(tag) ? e.props.label : `${tag} · ${e.props.label}`;
+    let depth = 0;
+    for (let p = e.props.parentId; p !== undefined; p = r.seats.find((s) => s.loop.id === p)?.loop.parentId) depth++;
+    const cols = (e.props.columns ?? ROW_COLS) - 2 * depth;
+    const body = e.props.body ?? ansi(agentRow({ rows, status: e.props.status, startTime: e.props.startTime, tokenCount: e.props.tokenCount, now: await $.clock.now(), cols }));
+    return next({ ...e, props: { ...e.props, label, body } });
   });
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {

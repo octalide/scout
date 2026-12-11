@@ -3,12 +3,12 @@ import { fromJobs, type RestJobs } from './forge.ts';
 import { checkSummary, entryLine, eventLine, issueLine, jobLine, pullLine, queueText, runLine, subscriptionLine } from './format.ts';
 import type { GitHub } from './github.ts';
 import { trimLog } from './log.ts';
-import { type EntryRow, entryName, findEntry, nextId, parseCondition, parseIssue, type Place, place, stateOf } from './queue.ts';
+import { assign, type EntryRow, entryName, findEntry, nextId, parseCondition, parseIssue, type Place, place, stateOf } from './queue.ts';
 import { isRepoName, itemKey } from './repo.ts';
 import { parseScope } from './scope.ts';
 import type { CiFilter, Entry, Forge, RepoName, ScoutEvent, Subscription, Until } from './types.ts';
 import { endedBy } from './watch.ts';
-import { pullFor } from './work.ts';
+import { isLiveStatus, pullFor } from './work.ts';
 
 // what a tool reaches: the session's state and forges through the mod, plain functions here so tests can stand in
 export type ToolEnv = {
@@ -25,6 +25,8 @@ export type ToolEnv = {
   rows: () => Promise<EntryRow[]>;
   feed: () => Promise<ScoutEvent[]>;
   id: () => string;
+  // the session's agents, as the engine lists them
+  agents: () => Promise<{ id: string; name?: string; status: string }[]>;
 };
 
 // one tool the model calls as mcp__scout__<name>; agent is the calling loop, undefined for the main loop
@@ -89,10 +91,22 @@ function placeOf(text: string | undefined, queue: readonly Entry[], home: RepoNa
   return { at: m[1] as 'before' | 'after', ref };
 }
 
+// the agent a start gives its entries to: the one named, by id or by a name one live agent holds, else the subagent
+// calling. the main loop starting work itself gives it to no one
+async function takerOf(env: ToolEnv, given: unknown, caller: string | undefined): Promise<string | undefined> {
+  const t = str(given);
+  if (t === undefined) return caller;
+  const agents = await env.agents();
+  if (agents.some((a) => a.id === t)) return t;
+  const named = agents.filter((a) => a.name === t && isLiveStatus(a.status));
+  if (named.length === 1) return named[0]!.id;
+  throw new Error(named.length ? `${named.length} live agents are named ${t}: pass the id` : `no live agent ${t}`);
+}
+
 const queue: Tool = {
   name: 'queue',
   description:
-    "The session's queue of work, which is also its timeline: issues and free-form steps in the order they are meant to happen, each stamped as it starts and finishes. The scout pane shows what finished last, what is under way and what is next. add takes items, each an issue (owner/repo#12, #12 or 12 in repo) or a step of free text, such as a release or a pin bump; a step's when completes it on its own: \"release [owner/repo] <tag glob>\" or \"merged [owner/repo]#<pr>\". An issue finishes when it closes. An issue starts on its own when a loop sits on its branch (feat/12, fix/12), or when a subagent's description (or name) names it (owner/repo#12, or #12 in its repository), once scout sees it is an issue, and joins the queue if it is not in it. How work is split among agents is yours to choose: naming an agent for its issues is optional, and puts them on its row in the agent list. move places entries (at: end, top, before <entry>, after <entry>), start and done mark them, undo puts a started or done entry back to waiting, remove drops them, clear drops every done entry. Entries are named by id (q3) or by issue. Plan a run of work by adding it in order in one call.",
+    "The session's queue of work, which is also its timeline: issues and free-form steps in the order they are meant to happen, each stamped as it starts and finishes. The scout pane shows what finished last, what is under way and what is next. add takes items, each an issue (owner/repo#12, #12 or 12 in repo) or a step of free text, such as a release or a pin bump; a step's when completes it on its own: \"release [owner/repo] <tag glob>\" or \"merged [owner/repo]#<pr>\". An issue finishes when it closes. An issue starts on its own when a loop sits on its branch (feat/12, fix/12), or when a subagent's description (or name) names it (owner/repo#12, or #12 in its repository), once scout sees it is an issue, and joins the queue if it is not in it. How work is split is yours to choose, and nothing needs an agent: work inline, or spawn agents as you like. Optionally, start with agent (an id or name) gives the entries to a subagent, and a subagent's own start takes them for itself; an agent holds what it was last given, and its row in the agent list shows that entry, its pr and ci. An agent given nothing is shown by its branch and the open issues its description names. move places entries (at: end, top, before <entry>, after <entry>), start and done mark them, undo puts a started or done entry back to waiting, remove drops them, clear drops every done entry. Entries are named by id (q3) or by issue. Plan a run of work by adding it in order in one call.",
   placement: { isDeferred: false, searchHint: 'session queue plan timeline issues steps', whenToUse: 'Plan, reorder, start or finish the issues and steps of this session.' },
   inputSchema: {
     type: 'object',
@@ -103,10 +117,11 @@ const queue: Tool = {
       at: { type: 'string', description: 'add and move: end (default), top, before <entry>, after <entry>' },
       when: { type: 'string', description: 'add, steps only: release [owner/repo] <tag glob>, or merged [owner/repo]#<pr>' },
       note: { type: 'string', description: 'add: one line shown with each entry' },
+      agent: { type: 'string', description: "start, optional: the subagent taking the entries, by id or name; a subagent's own start takes them for itself" },
     },
     required: ['action'],
   },
-  async run(env, input) {
+  async run(env, input, caller) {
     const action = str(input.action) as (typeof ACTIONS)[number] | undefined;
     if (!action || !ACTIONS.includes(action)) throw new Error(`action is one of ${ACTIONS.join(', ')}`);
     const home = isRepoName(input.repo) ? input.repo : env.home();
@@ -150,6 +165,7 @@ const queue: Tool = {
       });
       return said;
     }
+    const taker = action === 'start' ? await takerOf(env, input.agent, caller) : undefined;
     await env.setQueue((q) => {
       const named = items.map((i) => {
         const e = findEntry(q, i, home);
@@ -165,9 +181,11 @@ const queue: Tool = {
         case 'remove':
           said = `removed ${list}`;
           return q.filter((e) => !ids.has(e.id));
-        case 'start':
-          said = `started ${list}`;
-          return q.map((e) => (ids.has(e.id) && e.startedAt === undefined ? { ...e, startedAt: now } : e));
+        case 'start': {
+          said = `started ${list}${taker ? ` for agent ${taker}` : ''}`;
+          const started = q.map((e) => (ids.has(e.id) && e.startedAt === undefined ? { ...e, startedAt: now } : e));
+          return taker ? assign(started, ids, taker) : started;
+        }
         case 'done':
           said = `done ${list}`;
           return q.map((e) => (ids.has(e.id) && e.doneAt === undefined ? { ...e, startedAt: e.startedAt ?? now, doneAt: now, doneBy: 'marked' as const } : e));
@@ -175,7 +193,7 @@ const queue: Tool = {
           said = `back to waiting: ${list}`;
           return q.map((e) => {
             if (!ids.has(e.id)) return e;
-            const { startedAt: _s, doneAt: _d, doneBy: _b, ...rest } = e;
+            const { startedAt: _s, doneAt: _d, doneBy: _b, agents: _a, ...rest } = e;
             return rest;
           });
       }

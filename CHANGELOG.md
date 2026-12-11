@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.0
+
+- An agent's row in the agent list is drawn as one line: what it is on with its title, the PR and CI mark, then status, age and tokens. An agent scout knows nothing of keeps the engine's row.
+- `queue start` takes an optional `agent` (an id or a name) and gives the entries to that subagent, and a subagent's own start takes them. What an agent was last given outranks its branch and description, so a row follows an agent that moved on. Nothing requires it.
+- An issue a description names stops counting once it closes (#36).
+
 ## 0.3.1
 
 - A title row under the tab bar names the open tab in bold with what it holds, so the open tab reads at a glance (#34).

@@ -92,23 +92,50 @@ test('a verdict for an agent still running rides its next tool call, and no mess
   expect(out.sent).toEqual([]);
 });
 
-test('an agent named for an issue leads its row with it, and one named for a pr does not', async ($, on) => {
-  const { world } = engine(on, [{ id: 'A', status: 'running', description: 'fix o/r#7' }, { id: 'B', status: 'running', description: 'ci on #101' }]);
-  const labels = new Map<string, string>();
+const row = (id: string, over: Record<string, unknown> = {}) => ({ component: 'AgentRow', props: { id, description: '', status: 'running', type: 'general-purpose', kind: 'local_agent', taskStatus: 'running', label: 'reading files', startTime: T0 - 12 * 60_000, tokenCount: 48_200, tokenSamples: [], cwd: '/w/a', rowIds: ['A', 'B'], isHidden: false, columns: 80, ...over } }) as never;
+const plain = (s: string | undefined) => s?.replace(/\x1b\]8;;[^\x1b]*\x1b\\/g, '').replace(/\x1b\[[\d;]*m/g, '');
+
+function rows(on: On) {
+  const drawn = new Map<string, { label: string; body?: string }>();
   on('ui.render', (_, e) => {
-    const p = e.props as { id: string; label: string };
-    labels.set(p.id, p.label);
+    const p = e.props as { id: string; label: string; body?: string };
+    drawn.set(p.id, { label: p.label, ...(p.body !== undefined ? { body: p.body } : {}) });
     return { type: 'engine', ref: 0 } as never;
   });
+  return drawn;
+}
+
+test('an agent named for an issue draws its row from it, and one named for a pr keeps the engine row', async ($, on) => {
+  const { world } = engine(on, [{ id: 'A', status: 'running', description: 'fix o/r#7' }, { id: 'B', status: 'running', description: 'ci on #101' }]);
+  const drawn = rows(on);
   const clock = mock.clock(on, { now: T0 });
   world.issues = [{ number: 7, title: 'parser' }];
   world.pulls = [{ number: 101, title: 'fix', checks: [] }];
   await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true });
   await clock.settle();
   await clock.advance(30_000);
-  const row = (id: string) => ({ component: 'AgentRow', props: { id, description: '', status: 'running', type: 'general-purpose', kind: 'local_agent', taskStatus: 'running', label: 'reading files', startTime: 0, cwd: '/w/a', rowIds: ['A', 'B'], isHidden: false } }) as never;
   await $.ui.render(row('A'));
   await $.ui.render(row('B'));
-  expect(labels.get('A')).toBe('o/r#7 parser · reading files');
-  expect(labels.get('B')).toBe('reading files');
+  expect(drawn.get('A')?.label).toBe('o/r#7 parser · reading files');
+  expect(plain(drawn.get('A')?.body)).toMatch(/^r#7 parser +running {2}13m {2}48k$/);
+  expect(drawn.get('A')?.body).toContain('\x1b]8;;https://github.com/o/r/issues/7\x1b\\');
+  expect(drawn.get('B')).toEqual({ label: 'reading files' });
+  await $.ui.render(row('A', { body: 'mine' }));
+  expect(drawn.get('A')?.body).toBe('mine');
+});
+
+test('a start gives an agent its row, over what it was named for', async ($, on) => {
+  const { world } = engine(on, [{ id: 'A', status: 'running', description: 'fix o/r#7' }]);
+  const drawn = rows(on);
+  const clock = mock.clock(on, { now: T0 });
+  world.issues = [{ number: 7, title: 'parser' }];
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true });
+  await clock.settle();
+  const added = await $.tool.call({ tool: 'mcp__scout__queue', action: 'add', items: ['8.0.2 release'] });
+  const id = /added (q\d+)/.exec(JSON.stringify(added))?.[1] ?? '';
+  expect(JSON.stringify(await $.tool.call({ tool: 'mcp__scout__queue', action: 'start', items: [id], agentId: 'A' }))).toContain('for agent A');
+  await clock.advance(10_000);
+  await $.ui.render(row('A'));
+  expect(drawn.get('A')?.label).toBe('8.0.2 release · reading files');
+  expect(plain(drawn.get('A')?.body)).toMatch(/^8\.0\.2 release {2}running/);
 });

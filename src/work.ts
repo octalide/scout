@@ -20,14 +20,16 @@ export function pullFor(issue: number, pulls: readonly Pull[]): Pull | undefined
 }
 
 // an agent loop as scout sees it; the main loop has no id
-export type Loop = { id?: string; name?: string; description: string; status: string; label?: string };
+export type Loop = { id?: string; name?: string; description: string; status: string; label?: string; parentId?: string };
 
 // a working directory some loop runs in, and what git says it is on
 export type Seat = { cwd: string; repo?: RepoName; branch?: string; loop: Loop };
 
 const LIVE: ReadonlySet<string> = new Set(['pending', 'running', 'waiting', 'idle']);
 
-export const isLive = (l: Loop): boolean => l.id === undefined || LIVE.has(l.status);
+export const isLiveStatus = (status: string): boolean => LIVE.has(status);
+
+export const isLive = (l: Loop): boolean => l.id === undefined || isLiveStatus(l.status);
 
 const REF = /(?:^|[^\w./-])(?:([\w.-]+\/[\w.-]+))?#(\d+)\b/g;
 

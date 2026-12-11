@@ -22,6 +22,7 @@ function env(f: Forge) {
     rows: async () => rowsOf(state.queue, new Map([[f.repo, f]]), [], []),
     feed: async () => [],
     id: () => `w${++n}`,
+    agents: async () => [{ id: 'a1', name: 'integrator', status: 'running' }, { id: 'a2', name: 'twin', status: 'running' }, { id: 'a3', name: 'twin', status: 'running' }],
   };
   return { e, state };
 }
@@ -55,6 +56,21 @@ describe('queue', () => {
     await q({ action: 'remove', items: ['q2'] }, e);
     expect(state.queue.map((x) => x.id)).toEqual(['q1']);
     await expect(q({ action: 'done', items: ['q9'] }, e)).rejects.toThrow(/no entry q9/);
+  });
+
+  it('gives started entries to the subagent that starts them or the one named, and never requires one', async () => {
+    const { e, state } = env(forge({ issues: [issue(1), issue(3)] }));
+    await q({ action: 'add', items: ['1', '3', 'release'] }, e);
+    await q({ action: 'start', items: ['q1'] }, e);
+    expect(state.queue[0]?.agents).toBeUndefined();
+    expect(await tool('queue').run(e, { action: 'start', items: ['q2'] }, 'a9')).toBe('started q2 o/r#3 for agent a9');
+    expect(await q({ action: 'start', items: ['q3'], agent: 'integrator' }, e)).toBe('started q3 release for agent a1');
+    await q({ action: 'start', items: ['q1'], agent: 'a1' }, e);
+    expect(state.queue.map((x) => x.agents)).toEqual([['a1'], ['a9'], undefined]);
+    await expect(q({ action: 'start', items: ['q3'], agent: 'twin' }, e)).rejects.toThrow(/2 live agents are named twin/);
+    await expect(q({ action: 'start', items: ['q3'], agent: 'nobody' }, e)).rejects.toThrow(/no live agent nobody/);
+    await q({ action: 'undo', items: ['q2'] }, e);
+    expect(state.queue[1]?.agents).toBeUndefined();
   });
 });
 
