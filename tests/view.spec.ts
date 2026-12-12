@@ -35,17 +35,17 @@ describe('paneRows', () => {
     const out = paneRows({ names: N, rows, feed: [{ id: 'e', kind: 'issue', repo: 'o/r', at: T0, tags: ['opened'], text: 'issue #3 opened' }], now: T0 + 60_000, height: 40, cols: 80 }).map(text);
     expect(out).toEqual([
       'DONE  5, last 3 ›',
-      '   issue  title                                             pr          ci',
-      '✓  step   step 2                                        4m',
-      '✓  step   step 3                                        3m',
-      '✓  step   step 4                                        2m',
+      '   issue  title                                         pr          ci     agent',
+      '✓  step   step 2                                    4m',
+      '✓  step   step 3                                    3m',
+      '✓  step   step 4                                    2m',
       '',
       'NOW  1 under way · 1 ci running',
-      '◐  r#1    parser                                            #101 dft    1/2    ◆',
+      '◐  r#1    parser                                        #101 dft    1/2    ◆',
       '',
       'NEXT  2',
       '1  r#2    docs · later',
-      '2  step   release 0.2.0                                     on v0.2.*',
+      '2  step   release 0.2.0                                 on v0.2.*',
       '',
       'EVENTS',
       ' 1m r issue #3 opened',
@@ -61,7 +61,7 @@ describe('paneRows', () => {
     const red = forge({ issues: [issue(7, { title: 'lexer rewrite' })], pulls: [pull(107, { checks: [check('test-aarch64', 'failure', 8), check('lint', 'success', 8)] })], runs: [run(8, { branch: 'feat/7', jobs: [{ id: 2, run: 8, name: 'test-aarch64', state: 'failure', url: 'u', steps: [] }] })] });
     const rs = rowsOf([entry('q7', { issue: { repo: 'o/r', number: 7 }, startedAt: T0 })], new Map([['o/r', red]]), [{ cwd: '/w', repo: 'o/r', branch: 'feat/7', loop: { id: 'a', name: 'fixer', description: 'fix', status: 'running' } }], []);
     const wide = paneRows({ names: N, rows: rs, feed: [], now: T0, height: 8, cols: 80 }).map(text);
-    expect(wide.slice(1, 4)).toEqual(['   issue  title                                             pr          ci', '●  r#7    lexer rewrite                                     #107        2/2    ◆', '     ✗ test-aarch64']);
+    expect(wide.slice(1, 4)).toEqual(['   issue  title                                         pr          ci     agent', '●  r#7    lexer rewrite                                 #107        2/2    ◆', '     ✗ test-aarch64']);
   });
 
   it('lists what the session watches between NEXT and EVENTS', () => {
@@ -218,12 +218,12 @@ describe('issue 52', () => {
   const pane = (name: string, cols: number) => paneRows({ names: N, rows: rs(name), feed: [], now: T0, height: 8, cols }, 'now').map(text);
 
   it('keeps the agent column whole on a narrow pane and shrinks the title', () => {
-    expect(pane('fixer', 40)).toEqual(['   issue  title     pr          ci', '●  r#7    lexer r…  #107        1/1    ◆']);
-    expect(pane('fixer', 40)[1]).toHaveLength(40);
+    expect(pane('fixer', 40)).toEqual(['   issue  tit…  pr          ci     agent', '●  r#7    lex…  #107        1/1    ◆']);
+    expect(pane('fixer', 40)[0]).toHaveLength(40);
   });
 
   it('drops the title, then cuts the row at the pane\'s edge', () => {
-    expect(pane('fixer', 32)).toEqual(['   issue  pr          ci', '●  r#7    #107        1/1    ◆']);
+    expect(pane('fixer', 36)).toEqual(['   issue  pr          ci     agent', '●  r#7    #107        1/1    ◆']);
     expect(pane('fixer', 20)).toEqual(['   issue  pr       …', '●  r#7    #107     …']);
   });
 
@@ -266,7 +266,7 @@ describe('issue 54', () => {
         }
       }
     }
-    expect(draw(1, 40, 'now')[1]).toBe('●  r#7    a title…  #107        1/1    ◆');
+    expect(draw(1, 40, 'now')[1]).toBe('●  r#7    a t…  #107        1/1    ◆');
     expect(draw(1, 20, 'all').at(-1)).toBe(' 0s r issue #7 open…');
   });
 
@@ -281,5 +281,25 @@ describe('issue 54', () => {
     const names = namesOf(['briar-systems/mach']);
     expect(workTag(one, names)).toBe('mach#5330 isa and ext in the manifest');
     expect(workTag(one, names, 48, new Set(['briar-systems/mach#5330']))).toBe('isa and ext in the manifest');
+  });
+});
+
+describe('issue 56', () => {
+  const f = forge({ issues: [issue(7, { title: 'lexer rewrite' })] });
+  const seats = (n: number) => Array.from({ length: n }, (_, k) => ({ cwd: '/w', repo: 'o/r' as const, branch: 'feat/7', loop: { id: `a${k}`, description: 'fix', status: 'running' } }));
+  const draw = (n: number, cols = 80) => paneRows({ names: N, rows: rowsOf([entry('q7', { issue: { repo: 'o/r', number: 7 }, startedAt: T0 })], new Map([['o/r', f]]), seats(n), []), feed: [], now: T0, height: 8, cols }, 'now').map(text);
+
+  it('heads the agent column as the other columns are headed, sized to the header and the marker', () => {
+    const one = draw(1);
+    expect(one[0]).toMatch(/ {2}pr {10}ci {5}agent$/);
+    expect(one[1]?.indexOf('◆')).toBe(one[0]?.indexOf('agent'));
+    const many = draw(12);
+    expect(many[1]).toMatch(/◆12$/);
+    expect(many[0]).toHaveLength(80);
+    expect(many[1]?.indexOf('◆')).toBe(many[0]?.indexOf('agent'));
+  });
+
+  it('leaves the column and its header out when no entry shown is held', () => {
+    expect(draw(0)[0]).toMatch(/ {2}pr {10}ci$/);
   });
 });
