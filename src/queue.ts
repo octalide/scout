@@ -118,6 +118,14 @@ export function trim(queue: readonly Entry[]): Entry[] {
 
 const issueIn = (forges: ReadonlyMap<RepoName, Forge>, i: { repo: RepoName; number: number }): Issue | undefined => forges.get(i.repo)?.issues.find((x) => x.number === i.number);
 
+// the labels that hold an issue back from inference: the tracker never starts or adds one that carries them
+export const HELD_LABELS: readonly string[] = ['parked', 'blocked'];
+
+// the label holding an issue back, as the forge last read it
+export function heldLabel(issue: Issue | undefined): string | undefined {
+  return issue?.labels.map((l) => l.toLowerCase()).find((l) => HELD_LABELS.includes(l));
+}
+
 // whether the forge knows a reference as an open issue, so a pr number, a stray one or a finished one in an agent's
 // name adds nothing
 export const openIssue = (forges: ReadonlyMap<RepoName, Forge>) => (i: { repo: RepoName; number: number }): boolean => issueIn(forges, i)?.state === 'open';
@@ -226,11 +234,13 @@ export const titleOf = (e: Entry, forges: ReadonlyMap<RepoName, Forge>): string 
 // a step the tracker added and still holds: no queue call has taken it up
 const trackedStep = (e: Entry): boolean => e.source === 'model' && e.inferred === true && !e.issue && !e.when && stateOf(e) !== 'done';
 
-// the loop a reading came from and what it read the loop as on, for the steps that loop added
-export type ReadFrom = { loop: string; on?: { entry: string } | { text: string } };
+// the loop a reading came from and what it read the loop as on, for the steps that loop added. works: whether the
+// window read showed work, not only bookkeeping (filing, retitling, labelling, commenting, queue calls)
+export type ReadFrom = { loop: string; on?: { entry: string } | { text: string }; works?: boolean };
 
 // the queue with the tracker's changes made, each only where it still fits the entry as it stands now and a loop has not
-// undone it before, and a line for each made. a step added is the reading loop's, and a step that loop added before ends
+// undone it before, and a line for each made. nothing starts or is added from a window of bookkeeping alone, and an
+// issue labelled parked or blocked is never started or added. a step added is the reading loop's, and a step that loop added before ends
 // once a reading shows it moved on: on another entry or other work, or adding a new step
 export function applyChanges(queue: readonly Entry[], changes: readonly Change[], reverted: ReadonlySet<string>, forges: ReadonlyMap<RepoName, Forge>, now: number, names: Names, from?: ReadFrom): { queue: Entry[]; made: string[] } {
   let out = [...queue];
@@ -240,12 +250,14 @@ export function applyChanges(queue: readonly Entry[], changes: readonly Change[]
     out = out.map((x) => (x === e ? { ...x, startedAt: x.startedAt ?? now, doneAt: now, doneBy: 'inferred' as const, inferred: true as const } : x));
     made.push(`done ${e.id} ${entryName(e, names)}`);
   };
+  const works = from?.works !== false;
   for (const c of changes) {
-    if (reverted.has(changeKey(c))) continue;
+    if (reverted.has(changeKey(c)) || (c.kind !== 'done' && !works)) continue;
     if (c.kind === 'add') {
       if ('issue' in c) {
         const i = c.issue;
-        if (issueIn(forges, i)?.state !== 'open' || out.some((e) => e.issue?.repo === i.repo && e.issue.number === i.number && stateOf(e) !== 'done')) continue;
+        const read = issueIn(forges, i);
+        if (read?.state !== 'open' || heldLabel(read) !== undefined || out.some((e) => e.issue?.repo === i.repo && e.issue.number === i.number && stateOf(e) !== 'done')) continue;
         const e: Entry = { id: nextId(out), issue: i, source: 'model', inferred: true, addedAt: now, startedAt: now };
         out = [...out, e];
         made.push(`added ${e.id} ${entryName(e, names)}`);
@@ -262,7 +274,7 @@ export function applyChanges(queue: readonly Entry[], changes: readonly Change[]
     }
     const e = out.find((x) => x.id === c.id);
     if (!e) continue;
-    if (c.kind === 'start' && stateOf(e) === 'queued') {
+    if (c.kind === 'start' && stateOf(e) === 'queued' && heldLabel(e.issue ? issueIn(forges, e.issue) : undefined) === undefined) {
       out = out.map((x) => (x === e ? { ...x, startedAt: now, inferred: true as const } : x));
       made.push(`started ${e.id} ${entryName(e, names)}`);
     } else if (c.kind === 'done' && stateOf(e) !== 'done' && !e.issue && !e.when) finish(e);
@@ -302,7 +314,7 @@ function finished(e: Entry, forges: ReadonlyMap<RepoName, Forge>): Pick<Entry, '
 // once another entry names the same work: the queue now holds that work as the loops or the queue call put it
 export function reconcile(queue: readonly Entry[], seats: readonly Seat[], forges: ReadonlyMap<RepoName, Forge>, now: number): Entry[] {
   const live = new Set(seats.filter((s) => isLive(s.loop)).map((s) => loopKey(s.loop)));
-  let out = queue.map((e) => {
+  let out = rekeyed(queue, forges).map((e) => {
     if (stateOf(e) === 'done') return e;
     const t = e.issue ? issueIn(forges, e.issue)?.title : undefined;
     const titled = t !== undefined && t !== e.title ? { ...e, title: t } : e;
@@ -315,7 +327,9 @@ export function reconcile(queue: readonly Entry[], seats: readonly Seat[], forge
     const w = workOf(s, out, forges);
     const steps = new Set(w.steps.filter((e) => stateOf(e) === 'queued').map((e) => e.id));
     if (steps.size) out = out.map((e) => (steps.has(e.id) ? { ...e, startedAt: now } : e));
-    for (const at of w.issues) {
+    for (const named of w.issues) {
+      // a loop on a transferred issue's branch or name works on where it went
+      const at = movedTo(forges, named) ?? named;
       const held = out.find((e) => e.issue?.repo === at.repo && e.issue.number === at.number);
       if (held) {
         if (stateOf(held) === 'queued') out = out.map((e) => (e === held ? { ...e, startedAt: now } : e));
@@ -326,6 +340,29 @@ export function reconcile(queue: readonly Entry[], seats: readonly Seat[], forge
     }
   }
   return trim(out);
+}
+
+// where github moved an issue, following a transfer of a transfer
+function movedTo(forges: ReadonlyMap<RepoName, Forge>, i: Ref): Ref | undefined {
+  let at: Ref | undefined;
+  for (let hop = 0, cur = i; hop < 5; hop++) {
+    const to = forges.get(cur.repo)?.moved?.[cur.number];
+    if (!to) break;
+    at = cur = to;
+  }
+  return at;
+}
+
+// the queue with each entry whose issue was transferred keyed by its new reference, its id, state, title and the rest
+// kept. one whose new reference another entry already holds goes, that entry holding the work
+function rekeyed(queue: readonly Entry[], forges: ReadonlyMap<RepoName, Forge>): Entry[] {
+  const out: Entry[] = [];
+  for (const e of queue) {
+    const to = e.issue ? movedTo(forges, e.issue) : undefined;
+    if (!to) out.push(e);
+    else if (!queue.some((o) => o.issue?.repo === to.repo && o.issue.number === to.number)) out.push({ ...e, issue: to });
+  }
+  return out;
 }
 
 // one entry joined with the forge, the loops on it and its latest event

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { type Choice, choicesOf, NO_SPEND, parseReply, promptOf, spent, TEXT_MAX, toolLine, transcriptLines } from '../src/infer.ts';
+import { type Choice, choicesOf, NO_SPEND, parseReply, promptOf, showsWork, spent, SYSTEM, TEXT_MAX, toolLine, transcriptLines } from '../src/infer.ts';
 import { applyChanges, changeKey, revertKey, rowsOf } from '../src/queue.ts';
 import { spendLines } from '../src/format.ts';
 import type { Entry } from '../src/types.ts';
@@ -95,5 +95,35 @@ describe('spend', () => {
     expect(s).toEqual({ calls: 2, input: 2000, output: 10 });
     expect(spendLines({ main: s, agents: NO_SPEND })).toEqual(['inference, main loop: 2 calls, 2k in, 10 out', 'inference, subagents: 0 calls, 0 in, 0 out']);
     expect(spendLines(undefined)).toEqual(['inference: off']);
+  });
+});
+
+describe('issue 50', () => {
+  const at = (tool: string, input: Record<string, unknown>) => ({ role: 'assistant' as const, text: '', toolUses: [{ tool, input }] });
+
+  it('marks bookkeeping calls, and reads a window of only bookkeeping as no work', () => {
+    const keeping = [
+      at('Bash', { command: 'gh issue edit 169 -R briar-systems/mach-site --title "/performance page" && gh issue edit 169 -R briar-systems/mach-site --add-label blocked' }),
+      at('Bash', { command: 'id=$(gh api repos/o/r/issues/12 --jq .id)\ngh api --method POST repos/o/r/issues/9/sub_issues -F sub_issue_id=$id' }),
+      at('Bash', { command: 'gh issue create -R o/r --title x --body y' }),
+      at('Bash', { command: 'gh label create parked -R o/r' }),
+      at('mcp__scout__queue', { action: 'add', items: ['mach-std#1232'] }),
+      { role: 'assistant' as const, text: 'retitled mach-site#169 and marked it blocked', toolUses: [] },
+    ];
+    expect(transcriptLines(keeping.slice(0, 1))).toEqual([`bookkeeping: ${toolLine('Bash', keeping[0]!.toolUses[0]!.input)}`]);
+    expect(showsWork(keeping)).toBe(false);
+    expect(showsWork([{ role: 'assistant', text: 'now fixing mirl#1093', toolUses: [] }])).toBe(true);
+    expect(showsWork([...keeping, at('Edit', { file_path: 'src/vectorise.mach' })])).toBe(true);
+    expect(showsWork([...keeping, at('Bash', { command: 'git commit -m "fix(#1093): x" && gh issue comment 1093 -b done' })])).toBe(true);
+    expect(showsWork([at('Agent', { description: 'briar-systems/mirl#1093 vectorise' })])).toBe(true);
+  });
+
+  it('shows a held entry to the model as parked or blocked, and reads no start of it', () => {
+    const f = forge({ issues: [issue(7, { title: 'parser', labels: ['blocked', 'patch'] })] });
+    const c = choicesOf(rowsOf([{ id: 'q1', issue: { repo: 'o/r', number: 7 }, source: 'queue', addedAt: T0 }], new Map([[f.repo, f]]), [], []), N);
+    expect(c[0]).toMatchObject({ id: 'q1', held: 'blocked' });
+    expect(promptOf({ loop: { description: 'main', status: 'running' }, lines: [], choices: c })).toContain('q1 waiting blocked r#7 parser');
+    expect(parseReply('start q1', c, 'o/r', []).changes).toEqual([]);
+    expect(SYSTEM).toMatch(/bookkeeping/);
   });
 });

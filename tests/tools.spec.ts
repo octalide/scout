@@ -125,3 +125,11 @@ describe('issue 48', () => {
     await expect(q({ action: 'add', items: ['r#4'] })).rejects.toThrow(/could be o\/r or x\/r/);
   });
 });
+
+describe('issue 50', () => {
+  it('names references in view queue by the session namer, as the pane does', async () => {
+    const { e, state } = env(forge({ issues: [issue(3)] }));
+    state.queue.push({ id: 'q1', issue: { repo: 'o/r', number: 3 }, source: 'queue', addedAt: T0, startedAt: T0 });
+    expect(await tool('view').run(e, { what: 'queue' }, undefined)).toMatch(/^now:\nq1 r#3 issue 3\n/);
+  });
+});

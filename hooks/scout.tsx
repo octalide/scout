@@ -9,7 +9,7 @@ import { TOOLS, type ToolEnv } from '../src/tools.ts';
 import { agentLayout, agentRow, ansi, paneRows, type Row, statusText, type Tab, TABS, tabCounts, tabTitle, trackerRow } from '../src/view.ts';
 import { agentRows, applyChanges, pinnedOf, reconcile, reposOf, rowsOf, sessionRepos, settled, workOf } from '../src/queue.ts';
 import type { Entry, Forge, Guess, Letter, RepoName, ScoutEvent, Spends, Subscription, Tracker } from '../src/types.ts';
-import { choicesOf, MAIN, MAX_TOKENS, MESSAGES_FIRST, MODEL, NO_SPENDS, parseReply, promptOf, SYSTEM, spent, TIMEOUT_MS, TRACK_EVERY, total, transcriptLines } from '../src/infer.ts';
+import { choicesOf, MAIN, MAX_TOKENS, MESSAGES_FIRST, MODEL, NO_SPENDS, parseReply, promptOf, showsWork, SYSTEM, spent, TIMEOUT_MS, TRACK_EVERY, total, transcriptLines } from '../src/infer.ts';
 import { endedBy, expired, matches, retiredBy } from '../src/watch.ts';
 import { afterPoll, pollProblems, type Schedule } from '../src/schedule.ts';
 import { loopName, workTag } from '../src/format.ts';
@@ -244,7 +244,7 @@ async function readLoop($: $, r: Runtime, key: string): Promise<void> {
     const reverted = new Set((await read($, trackerAtom)).reverted);
     let made: string[] = [];
     await update($, queueAtom, (q) => {
-      const out = applyChanges(q, reading.changes, reverted, r.forges, now, names, { loop: key, ...(reading.on ? { on: reading.on } : {}) });
+      const out = applyChanges(q, reading.changes, reverted, r.forges, now, names, { loop: key, ...(reading.on ? { on: reading.on } : {}), works: showsWork(got) });
       made = out.made;
       return out.made.length ? out.queue : q;
     }, { lasts: 'transcript' });

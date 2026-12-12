@@ -124,6 +124,8 @@ export type ScoutForge = {
   memory: ScoutCiMemory;
   // ref name -> whether it is a tag, looked up once
   tags: Record<string, boolean>;
+  // issue number -> where github redirects it, for an issue transferred to another repository
+  moved?: Record<number, { repo: ScoutRepo; number: number }>;
   snapshotAt: number;
   polledAt: number;
 };
