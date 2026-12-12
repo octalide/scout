@@ -106,7 +106,7 @@ async function seatsOf($: $, r: Runtime): Promise<Seat[]> {
     const branch = repo && (loop.id === undefined || loop.status !== 'completed') ? await git($, cwd, ['rev-parse', '--abbrev-ref', 'HEAD']) : undefined;
     out.push({ cwd, loop, ...(repo ? { repo } : {}), ...(branch && branch !== 'HEAD' ? { branch } : {}) });
   }
-  return markInherited(out);
+  return markInherited(out, r.seats);
 }
 
 async function forgeOf($: $, r: Runtime, repo: RepoName): Promise<Forge | undefined> {

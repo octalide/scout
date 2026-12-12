@@ -2,7 +2,7 @@ import { isDone, isPassing, verdictOf } from './checks.ts';
 import { isRepoName } from './repo.ts';
 import type { Check, Condition, Entry, Forge, Guess, Issue, Job, Pull, RepoName, ScoutEvent, Verdict } from './types.ts';
 import { globMatch } from './watch.ts';
-import { branchIssue, isLive, issueOfBranch, type Loop, loopKey, MAIN, namedRefs, pullFor, refKeys, sameWork, type Seat } from './work.ts';
+import { branchIssue, isLive, issueOfBranch, type Loop, loopKey, MAIN, namedRefs, pullFor, refKeys, covers, sameWork, type Seat } from './work.ts';
 
 // done entries kept for the conversation, the oldest dropped past this
 export const DONE_KEPT = 200;
@@ -149,7 +149,7 @@ function namedWork(s: Seat, queue: readonly Entry[], forges: ReadonlyMap<RepoNam
   const said = `${s.loop.name ?? ''} ${s.loop.description}`;
   const keys = refKeys(said, s.repo);
   const open = queue.filter((e) => stateOf(e) !== 'done');
-  const steps = open.filter((e) => !e.issue && e.text !== undefined && ([...refKeys(e.text, s.repo)].some((k) => keys.has(k)) || sameWork(e.text, said)));
+  const steps = open.filter((e) => !e.issue && e.text !== undefined && ([...refKeys(e.text, s.repo)].some((k) => keys.has(k)) || covers(said, e.text)));
   const covered = new Set(steps.flatMap((e) => [...refKeys(e.text ?? '', s.repo)]));
   const isOpen = openIssue(forges);
   const issues = namedRefs(s).filter((r) => isOpen(r) && (open.some((e) => e.issue?.repo === r.repo && e.issue.number === r.number) || !covered.has(`${r.repo.split('/')[1]!.toLowerCase()}#${r.number}`)));

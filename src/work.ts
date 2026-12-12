@@ -31,13 +31,15 @@ export const loopKey = (l: Loop): string => l.id ?? MAIN;
 // that spawned it or of the session, so its branch is theirs and says nothing of its own work
 export type Seat = { cwd: string; repo?: RepoName; branch?: string; loop: Loop; inherited?: true };
 
-// the seats with each subagent that sits where its parent (main when none) or the session sits marked inherited
-export function markInherited(seats: readonly Seat[]): Seat[] {
+// the seats with each subagent that sits where its parent (main when none) or the session sits marked inherited. a mark
+// holds while the agent's directory does, so a parent that moves on later does not hand its old branch to the agent
+export function markInherited(seats: readonly Seat[], before: readonly Seat[] = []): Seat[] {
   const main = seats.find((s) => s.loop.id === undefined);
   return seats.map((s) => {
     if (s.loop.id === undefined) return s;
+    const was = before.find((x) => x.loop.id === s.loop.id && x.cwd === s.cwd);
     const parent = s.loop.parentId !== undefined ? seats.find((x) => x.loop.id === s.loop.parentId) : main;
-    const inherited = s.cwd === parent?.cwd || s.cwd === main?.cwd;
+    const inherited = was ? was.inherited === true : s.cwd === parent?.cwd || s.cwd === main?.cwd;
     if (inherited) return { ...s, inherited: true as const };
     const { inherited: _, ...rest } = s;
     return rest;
@@ -92,24 +94,30 @@ export function refKeys(text: string, repo: RepoName | undefined): Set<string> {
 
 const STOP: ReadonlySet<string> = new Set(['the', 'and', 'for', 'with', 'from', 'into', 'onto', 'then', 'that', 'this', 'its', 'are', 'was', 'not', 'but', 'all', 'any', 'per', 'via', 'also', 'out', 'off', 'new']);
 
-// the words of a text that say what work it is: references, short words and common ones left out
+// the words of a text that say what work it is: references, short words, bare numbers and common words left out, a
+// version kept whole
 export function workWords(text: string): Set<string> {
   const bare = text.replace(SHORT_REF, ' ').toLowerCase();
-  return new Set(bare.split(/[^a-z0-9_]+/).filter((w) => w.length >= 3 && !/^\d+$/.test(w) && !STOP.has(w)));
+  return new Set((bare.match(/[a-z0-9_]+(?:\.[a-z0-9_]+)*/g) ?? []).filter((w) => w.length >= 3 && !/^\d+$/.test(w) && !STOP.has(w)));
 }
 
-// the least share of the shorter text's words the longer must hold, and the fewest words in common, for two texts to
-// name the same work
+// the least share of a text's words another must hold, and the fewest words in common, for both to name the same work
 const SHARE = 0.6;
 const SHARED_MIN = 2;
 
-// whether two texts name the same work by their words: most of the shorter one's words are in the other
-export function sameWork(a: string, b: string): boolean {
-  const x = workWords(a);
-  const y = workWords(b);
-  const [small, large] = x.size <= y.size ? [x, y] : [y, x];
-  if (!small.size) return false;
+const isVersion = (w: string): boolean => /\d/.test(w) && w.includes('.');
+
+// whether a text holds the work another names: most of the other's words, and the same version where both name one
+export function covers(text: string, of: string): boolean {
+  const x = workWords(text);
+  const y = workWords(of);
+  const vx = [...x].filter(isVersion);
+  const vy = [...y].filter(isVersion);
+  if (vx.length && vy.length && !vy.some((v) => x.has(v))) return false;
   let n = 0;
-  for (const w of small) if (large.has(w)) n++;
-  return n >= SHARED_MIN && n / small.size >= SHARE;
+  for (const w of y) if (x.has(w)) n++;
+  return n >= SHARED_MIN && n / y.size >= SHARE;
 }
+
+// whether two texts name the same work: one holds most of the other's words
+export const sameWork = (a: string, b: string): boolean => workWords(a).size >= workWords(b).size ? covers(a, b) : covers(b, a);

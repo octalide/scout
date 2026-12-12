@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { agentRows, applyChanges, assign, DONE_KEPT, findEntry, parseCondition, pinnedOf, parseIssue, place, reconcile, reposOf, rowsOf, settled, stateOf, workOf } from '../src/queue.ts';
 import { entryLine, workTag } from '../src/format.ts';
-import { issueOfBranch as fromWork, markInherited, refKeys, refsIn, sameWork, type Seat } from '../src/work.ts';
+import { issueOfBranch as fromWork, covers, markInherited, refKeys, refsIn, sameWork, type Seat } from '../src/work.ts';
 import type { Entry, Forge, RepoName } from '../src/types.ts';
 import { check, forge, issue, iso, pull, release, run, T0 } from './fixtures.ts';
 
@@ -147,6 +147,9 @@ describe('issue 46', () => {
       at('/w/r-2', 'fix/2', named('e', 'nested helper', 'd')),
     ]);
     expect(seats.map((s) => s.inherited)).toEqual([undefined, true, true, true, undefined, true]);
+    const moved = markInherited([at('/w/r', 'main', main), ...seats.slice(1).map(({ inherited: _, ...x }) => x)], seats);
+    expect(moved.map((s) => s.inherited)).toEqual([undefined, true, true, true, undefined, true]);
+    expect(markInherited([at('/w/r', 'main', main), at('/w/own', 'fix/1', named('a', 'o/r#1 parser'))], seats)[1]?.inherited).toBeUndefined();
     const rows = rowsOf(reconcile(q, seats, forges(f), T0), forges(f), seats, []);
     expect(rows.map((r) => [r.entry.id, r.loops.map((l) => l.id ?? 'main')])).toEqual([['q100', ['main']], ['q101', ['a']], ['q102', ['b']], ['q103', ['d']]]);
     expect(rows.map((r) => r.state)).toEqual(['active', 'active', 'active', 'active']);
@@ -167,6 +170,12 @@ describe('issue 46', () => {
     expect(reconcile(q, [lane], forges(f), T0).map((e) => [e.id, stateOf(e)])).toEqual([['q107', 'active'], ['q106', 'active'], ['q102', 'active'], ['q108', 'queued']]);
     expect(refKeys('owner/x#1 x#2 #3', 'o/r')).toEqual(new Set(['x#1', 'x#2', 'r#3']));
     expect(sameWork('housekeeping notes', 'file the housekeeping epic')).toBe(false);
+    expect(covers('fix parser tests', 'fix the flaky release tests on windows')).toBe(false);
+    expect(sameWork('mach 8.0.2 release notes', 'mach 8.1.0 release notes')).toBe(false);
+    expect(sameWork('mach 8.0.2 release notes', 'write the 8.0.2 release notes')).toBe(true);
+    const fb = forge({ repo: 'b/bsds', issues: [issue(68), issue(70)] });
+    const covered = at('/w/c', 'main', named('c', 'triage b/bsds#68 and b/bsds#70'), 'b/bsds');
+    expect(reconcile(q, [covered], forges(fb), T0).map((e) => [e.id, e.issue?.number, stateOf(e)])).toEqual([['q107', undefined, 'active'], ['q106', undefined, 'queued'], ['q102', undefined, 'queued'], ['q108', undefined, 'queued'], ['q109', 70, 'active']]);
     expect(sameWork('str_search loss analysis issue draft for mach-bench', 'str_search loss analysis')).toBe(true);
   });
 
