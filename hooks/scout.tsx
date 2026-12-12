@@ -13,7 +13,7 @@ import { choicesOf, MAIN, MAX_TOKENS, MESSAGES_FIRST, MODEL, NO_SPENDS, parseRep
 import { endedBy, expired, matches, retiredBy } from '../src/watch.ts';
 import { afterPoll, pollProblems, type Schedule } from '../src/schedule.ts';
 import { loopName, workTag } from '../src/format.ts';
-import { isLive, loopKey, type Seat } from '../src/work.ts';
+import { isLive, loopKey, markInherited, type Seat } from '../src/work.ts';
 
 type $ = EngineInterface;
 
@@ -106,7 +106,7 @@ async function seatsOf($: $, r: Runtime): Promise<Seat[]> {
     const branch = repo && (loop.id === undefined || loop.status !== 'completed') ? await git($, cwd, ['rev-parse', '--abbrev-ref', 'HEAD']) : undefined;
     out.push({ cwd, loop, ...(repo ? { repo } : {}), ...(branch && branch !== 'HEAD' ? { branch } : {}) });
   }
-  return out;
+  return markInherited(out, r.seats);
 }
 
 async function forgeOf($: $, r: Runtime, repo: RepoName): Promise<Forge | undefined> {
@@ -229,13 +229,13 @@ async function readLoop($: $, r: Runtime, key: string): Promise<void> {
     const on = reading ? (reading.on ? ('entry' in reading.on ? { entry: reading.on.entry } : { text: reading.on.text }) : {}) : { ...(prev?.entry ? { entry: prev.entry } : {}), ...(prev?.text ? { text: prev.text } : {}) };
     await update($, guessesAtom, (cur) => ({ ...cur, [key]: { label: seat.loop.label ?? '', at: now, ...on } }));
   }
-  if (r.track && reading?.changes.length) {
+  if (r.track && reading) {
     const reverted = new Set((await read($, trackerAtom)).reverted);
     let made: string[] = [];
     await update($, queueAtom, (q) => {
-      const out = applyChanges(q, reading.changes, reverted, r.forges, now);
+      const out = applyChanges(q, reading.changes, reverted, r.forges, now, { loop: key, ...(reading.on ? { on: reading.on } : {}) });
       made = out.made;
-      return out.queue;
+      return out.made.length ? out.queue : q;
     }, { lasts: 'transcript' });
     if (made.length) {
       const text = `${loopName(seat.loop)}: ${made.join(', ')}`;

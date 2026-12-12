@@ -166,6 +166,8 @@ export type ScoutEntry = {
   id: string;
   issue?: { repo: ScoutRepo; number: number };
   text?: string;
+  // an issue's title as the forge last gave it while the entry was open
+  title?: string;
   when?: ScoutCondition;
   note?: string;
   // queue: the queue tool put it there; loop: a loop took up the issue first, on its branch or named for it; model: the
@@ -173,6 +175,8 @@ export type ScoutEntry = {
   source: 'queue' | 'loop' | 'model';
   // its latest change was the tracker's inference, until a queue call on it says otherwise
   inferred?: true;
+  // the loop (agent id, or main) whose work the tracker read a step it added from
+  loop?: string;
   // the agent ids queue start gave it to; an agent holds one entry at most, the one it was last given
   agents?: string[];
   addedAt: number;
