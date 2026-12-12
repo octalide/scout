@@ -63,7 +63,7 @@ Subscriptions, the queue and the last state of every repository are kept in sess
 
 ## Pane
 
-The pane opens at session start, and `/scout` opens it again. DONE shows the last three finished entries, oldest first. NOW lists each entry under way, marked by its PR head's CI verdict, with the branch, the PR and its draft state, CI progress, the loops on it and its note. Under each come a line for every running or failing job with the step it is on, and the entry's latest event. NEXT numbers what waits, in order. The latest events across every polled repository fill the rest of the pane. The status line counts what is under way, what waits, running CI and failures.
+The pane opens at session start, and `/scout` opens it again. DONE shows the last three finished entries, oldest first. NOW lists each entry under way, marked by its PR head's CI verdict, with the branch, the PR and its draft state, CI progress, the loops on it and its note. Under each come a line for every running or failing job with the step it is on, and the entry's latest event. NEXT numbers what waits, in order. Every column but the title holds its longest text whole, and the title takes what is left, so a narrow pane cuts the title first, down to nothing, and keeps the agent column. The latest events across every polled repository fill the rest of the pane. The status line counts what is under way, what waits, running CI and failures.
 
 ## Polling
 

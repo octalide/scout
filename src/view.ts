@@ -47,24 +47,21 @@ function conditionShort(row: EntryRow): string {
   return !c ? '' : c.kind === 'release' ? `on ${c.glob}` : `on #${c.pr}`;
 }
 
-// the widths of the table's columns; agent is 0 when the pane is too narrow for it
+// the widths of the table's columns
 type Layout = { issue: number; title: number; pr: number; ci: number; agent: number };
 
 const MARK = 3;
 const GAP = 2;
 const PR_W = 10;
 const CI_W = 5;
-const TITLE_MIN = 12;
 
-// the issue column holds its longest reference whole, so a narrow pane cuts the agent column, then the title, and never
-// a reference
+// every column but the title holds its longest text whole, and the title takes what is left, down to nothing. a pane
+// narrower still cuts the row at its right edge
 function layoutOf(rows: readonly EntryRow[], names: Names, cols: number): Layout {
-  const span = (xs: string[], lo: number, hi: number) => Math.min(hi, Math.max(lo, ...xs.map((x) => x.length)));
   const issue = Math.max('issue'.length, ...rows.map((r) => nameOf(r, names).length));
-  const agent = span(rows.map(agentText), 'agent'.length, 14);
-  const fixed = MARK + issue + GAP + GAP + PR_W + GAP + CI_W;
-  const wide = cols - fixed - GAP - agent;
-  return wide >= TITLE_MIN ? { issue, title: wide, pr: PR_W, ci: CI_W, agent } : { issue, title: Math.max(0, cols - fixed), pr: PR_W, ci: CI_W, agent: 0 };
+  const agent = Math.max('agent'.length, ...rows.map((r) => agentText(r).length));
+  const title = Math.max(0, cols - (MARK + issue + GAP + GAP + PR_W + GAP + CI_W + GAP + agent));
+  return { issue, title, pr: PR_W, ci: CI_W, agent };
 }
 
 // segments clipped to `w` columns and padded out to it
@@ -80,10 +77,11 @@ function fit(segs: Row, w: number): Row {
   return left > 0 ? [...out, { text: ' '.repeat(left) }] : out;
 }
 
-// one table row: mark, issue, title, pr, ci and agent cells, its trailing padding dropped
+// one table row: mark, issue, title, pr, ci and agent cells, its trailing padding dropped. a title with no room goes
+// with its gap
 function tableRow(l: Layout, mark: Segment, issue: Segment, title: Row, pr: Segment, ci: Segment, agent: Segment): Row {
   const gap = { text: ' '.repeat(GAP) };
-  const row: Row = [...fit([mark], MARK), ...fit([issue], l.issue), gap, ...fit(title, l.title), gap, ...fit([pr], l.pr), gap, ...fit([ci], l.ci), ...(l.agent ? [gap, ...fit([agent], l.agent)] : [])];
+  const row: Row = [...fit([mark], MARK), ...fit([issue], l.issue), ...(l.title ? [gap, ...fit(title, l.title)] : []), gap, ...fit([pr], l.pr), gap, ...fit([ci], l.ci), gap, ...fit([agent], l.agent)];
   while (row.length && row[row.length - 1]?.text.trim() === '') row.pop();
   const last = row[row.length - 1];
   if (last) row[row.length - 1] = { ...last, text: last.text.trimEnd() };
