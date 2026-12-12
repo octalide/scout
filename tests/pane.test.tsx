@@ -39,7 +39,7 @@ test('the pane draws its work and events on every surface', async ($, on) => {
     const ui = await $.ui.mount({ ...PANE, surface });
     expect((await ui.find({ key: 'tab:events' }))?.text).toMatch(/events 1/);
     expect((await ui.find({ type: 'Button', text: /^NOW/ }))?.text).toMatch(/1 under way/);
-    expect((await ui.find({ type: 'Button', text: /r#7/ }))?.text).toMatch(/^○  r#7 +o\/r#7 · design first$/);
+    expect((await ui.find({ type: 'Button', text: /r#7/ }))?.text).toMatch(/^○  r#7 +· design first$/);
     expect((await ui.find({ type: 'Text', text: /release v1/ }))?.text).toMatch(/r release v1.0.0 published by alice/);
     await ui.press({ key: 'tab:events' });
     await ui.unmount();

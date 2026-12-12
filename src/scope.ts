@@ -1,3 +1,4 @@
+import { type Names, refName } from './repo.ts';
 import type { Scope, Subscription } from './types.ts';
 
 // a scope as a tool spells it: repo, issue 12, pr 14, branch main, run 123, tag v1.*, release
@@ -28,22 +29,23 @@ export function parseScope(text: string | undefined): Scope {
   }
 }
 
-export function describeScope(s: Pick<Subscription, 'scope' | 'repo'>): string {
+export function describeScope(s: Pick<Subscription, 'scope' | 'repo'>, names: Names): string {
   const sc = s.scope;
+  const repo = names(s.repo);
   switch (sc.kind) {
     case 'repo':
-      return s.repo;
+      return repo;
     case 'release':
-      return `${s.repo} releases`;
+      return `${repo} releases`;
     case 'issue':
-      return `${s.repo}#${sc.number}`;
+      return refName(names, s.repo, sc.number);
     case 'pr':
-      return `${s.repo} pr #${sc.number}`;
+      return `${repo} pr #${sc.number}`;
     case 'branch':
-      return `${s.repo} branch ${sc.name}`;
+      return `${repo} branch ${sc.name}`;
     case 'run':
-      return `${s.repo} run ${sc.id}`;
+      return `${repo} run ${sc.id}`;
     case 'tag':
-      return `${s.repo} tag ${sc.glob}`;
+      return `${repo} tag ${sc.glob}`;
   }
 }

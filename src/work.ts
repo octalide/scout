@@ -1,4 +1,4 @@
-import { isRepoName } from './repo.ts';
+import { isRepoName, reposNamed } from './repo.ts';
 import type { Pull, RepoName } from './types.ts';
 
 // the branch conventions an issue's work goes on: feat/12, fix/12, or any prefix ending in the number
@@ -52,13 +52,15 @@ export const isLiveStatus = (status: string): boolean => LIVE.has(status);
 
 export const isLive = (l: Loop): boolean => l.id === undefined || isLiveStatus(l.status);
 
-const REF = /(?:^|[^\w./-])(?:([\w.-]+\/[\w.-]+))?#(\d+)\b/g;
+const REF = /(?:^|[^\w./-])(?:([\w.-]+(?:\/[\w.-]+)?))?#(\d+)\b/g;
 
-// the issues a text names: owner/repo#12, or #12 in the repository given
-export function refsIn(text: string, repo: RepoName | undefined): { repo: RepoName; number: number }[] {
+// the issues a text names: owner/repo#12, repo#12 for the one repository known by that name, or #12 in the repository
+// given. a name known as none or several names nothing
+export function refsIn(text: string, repo: RepoName | undefined, known: readonly RepoName[]): { repo: RepoName; number: number }[] {
   const out: { repo: RepoName; number: number }[] = [];
   for (const m of text.matchAll(REF)) {
-    const r = (m[1] ?? repo) as RepoName | undefined;
+    const found = m[1] === undefined ? (repo ? [repo] : []) : reposNamed(m[1], repo ? [repo, ...known] : known);
+    const r = found.length === 1 ? found[0] : undefined;
     const n = Number(m[2]);
     if (r && isRepoName(r) && n > 0 && !out.some((x) => x.repo === r && x.number === n)) out.push({ repo: r, number: n });
   }
@@ -68,8 +70,8 @@ export function refsIn(text: string, repo: RepoName | undefined): { repo: RepoNa
 type Ref = { repo: RepoName; number: number };
 
 // the issues an agent's name or description names, as yet unchecked: some may be prs or numbers that never were
-export function namedRefs(s: Seat): Ref[] {
-  return s.loop.id === undefined ? [] : refsIn(`${s.loop.name ?? ''} ${s.loop.description}`, s.repo);
+export function namedRefs(s: Seat, known: readonly RepoName[]): Ref[] {
+  return s.loop.id === undefined ? [] : refsIn(`${s.loop.name ?? ''} ${s.loop.description}`, s.repo, known);
 }
 
 // the issue a seat's own branch names: none for a seat that inherited its directory

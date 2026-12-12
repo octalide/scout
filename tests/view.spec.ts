@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { rowsOf } from '../src/queue.ts';
 import { agentLayout, agentRow, ansi, paneRows, statusText, tabCounts, tabTitle } from '../src/view.ts';
 import type { Entry, Subscription } from '../src/types.ts';
+import { namesOf } from '../src/repo.ts';
 import { check, forge, issue, pull, run, T0 } from './fixtures.ts';
 
+const N = namesOf(['o/r']);
 const text = (row: { text: string }[]) => row.map((s) => s.text).join('');
 const entry = (id: string, over: Partial<Entry>): Entry => ({ id, source: 'queue', addedAt: T0, ...over });
 
@@ -24,12 +26,12 @@ describe('paneRows', () => {
 
   it('names a loop a model inferred on a waiting entry, marked', () => {
     const guessed = rowsOf(queue, new Map([['o/r', f]]), [{ cwd: '/w', repo: 'o/r', branch: 'main', loop: { id: 'b', name: 'scout', description: 'look', status: 'running' } }], [], { b: { label: 'x', at: T0, entry: 'q3' } });
-    const out = paneRows({ rows: guessed, feed: [], now: T0, height: 40, cols: 80 }, 'next').map(text);
+    const out = paneRows({ names: N, rows: guessed, feed: [], now: T0, height: 40, cols: 80 }, 'next').map(text);
     expect(out.at(-1)).toMatch(/release 0\.2\.0 .* ~scout$/);
   });
 
   it('draws the last few done, what is under way, what waits, then the events that fit', () => {
-    const out = paneRows({ rows, feed: [{ id: 'e', kind: 'issue', repo: 'o/r', at: T0, tags: ['opened'], text: 'issue #3 opened' }], now: T0 + 60_000, height: 40, cols: 80 }).map(text);
+    const out = paneRows({ names: N, rows, feed: [{ id: 'e', kind: 'issue', repo: 'o/r', at: T0, tags: ['opened'], text: 'issue #3 opened' }], now: T0 + 60_000, height: 40, cols: 80 }).map(text);
     expect(out).toEqual([
       'DONE  5, last 3 ›',
       '   issue  title                                         pr          ci     agent',
@@ -50,16 +52,16 @@ describe('paneRows', () => {
   });
 
   it('leaves the events out when the queue fills the pane', () => {
-    expect(paneRows({ rows, feed: [], now: T0, height: 10, cols: 80 }).map(text).includes('EVENTS')).toBe(false);
-    expect(paneRows({ rows: [], feed: [], now: T0, height: 10, cols: 80, failing: 'polling failed: o/r (x)', unreadable: 'not readable with this token: o/g' }).map(text).slice(0, 3)).toEqual(['polling failed: o/r (x)', 'not readable with this token: o/g', '']);
+    expect(paneRows({ names: N, rows, feed: [], now: T0, height: 10, cols: 80 }).map(text).includes('EVENTS')).toBe(false);
+    expect(paneRows({ names: N, rows: [], feed: [], now: T0, height: 10, cols: 80, failing: 'polling failed: o/r (x)', unreadable: 'not readable with this token: o/g' }).map(text).slice(0, 3)).toEqual(['polling failed: o/r (x)', 'not readable with this token: o/g', '']);
   });
 
   it('drops the agent column on a narrow pane, and gives failing jobs one line', () => {
     const red = forge({ issues: [issue(7, { title: 'lexer rewrite' })], pulls: [pull(107, { checks: [check('test-aarch64', 'failure', 8), check('lint', 'success', 8)] })], runs: [run(8, { branch: 'feat/7', jobs: [{ id: 2, run: 8, name: 'test-aarch64', state: 'failure', url: 'u', steps: [] }] })] });
     const rs = rowsOf([entry('q7', { issue: { repo: 'o/r', number: 7 }, startedAt: T0 })], new Map([['o/r', red]]), [{ cwd: '/w', repo: 'o/r', branch: 'feat/7', loop: { id: 'a', name: 'fixer', description: 'fix', status: 'running' } }], []);
-    const wide = paneRows({ rows: rs, feed: [], now: T0, height: 8, cols: 80 }).map(text);
+    const wide = paneRows({ names: N, rows: rs, feed: [], now: T0, height: 8, cols: 80 }).map(text);
     expect(wide.slice(1, 4)).toEqual(['   issue  title                                         pr          ci     agent', '●  r#7    lexer rewrite                                 #107        2/2    fixer', '     ✗ test-aarch64']);
-    const narrow = paneRows({ rows: rs, feed: [], now: T0, height: 8, cols: 40 }).map(text);
+    const narrow = paneRows({ names: N, rows: rs, feed: [], now: T0, height: 8, cols: 40 }).map(text);
     expect(narrow.slice(1, 3)).toEqual(['   issue  title        pr          ci', '●  r#7    lexer rewr…  #107        2/2']);
   });
 
@@ -69,17 +71,17 @@ describe('paneRows', () => {
       { id: 'w2', repo: 'o/r', scope: { kind: 'release' }, ci: 'none', tags: ['published'], bots: false, createdAt: T0 },
       { id: 'w3', repo: 'o/r', scope: { kind: 'pr', number: 6 }, ci: 'settled', bots: false, until: 'settled', sha: 'abc', agent: 'fixer', createdAt: T0 },
     ] satisfies Subscription[];
-    const out = paneRows({ rows, feed: [], subs, now: T0, height: 40, cols: 80 }).map(text);
+    const out = paneRows({ names: N, rows, feed: [], subs, now: T0, height: 40, cols: 80 }).map(text);
     const at = out.indexOf('WATCHING  3');
     expect(out[at - 2]).toMatch(/^2  step   release 0\.2\.0/);
     expect(out.slice(at + 1, at + 4)).toEqual(['   r pr #5     merged, closed · until closed', '   r releases  published', '   r pr #6     ci settled · until settled  fixer']);
     expect(out[at + 5]).toBe('EVENTS');
-    expect(paneRows({ rows, feed: [], now: T0, height: 40, cols: 80 }).map(text).some((x) => x.startsWith('WATCHING'))).toBe(false);
+    expect(paneRows({ names: N, rows, feed: [], now: T0, height: 40, cols: 80 }).map(text).some((x) => x.startsWith('WATCHING'))).toBe(false);
   });
 
   it('lists every entry of a section under its tab, the newest first where it is a history', () => {
     const feed = Array.from({ length: 30 }, (_, k) => ({ id: `e${k}`, kind: 'issue' as const, repo: 'o/r' as const, at: T0 + k * 60_000, tags: ['opened'], text: `event ${k}`, url: `https://x/${k}` }));
-    const input = { rows, feed, now: T0 + 30 * 60_000, height: 12, cols: 80 };
+    const input = { names: N, rows, feed, now: T0 + 30 * 60_000, height: 12, cols: 80 };
     expect(tabCounts(input)).toEqual({ done: 5, now: 1, next: 2, watching: 0, events: 30 });
     const done = paneRows(input, 'done').map(text);
     expect(done).toHaveLength(6);
@@ -108,7 +110,7 @@ describe('agentRow', () => {
   const queue: Entry[] = [entry('q1', { issue: { repo: 'o/r', number: 5316 }, startedAt: T0 }), entry('q2', { issue: { repo: 'o/r', number: 7 }, startedAt: T0 }), entry('q3', { text: '8.0.2 release', startedAt: T0 })];
   const [release, parser, step] = rowsOf(queue, new Map([[f.repo, f]]), [], []).map((r) => [r]);
   const all = [release!, parser!, step!];
-  const draw = (rows: typeof all[number], cols: number, depth = 0) => text(agentRow({ rows, status: 'running', startTime: T0 - 12 * 60_000, tokenCount: 48_200, now: T0, depth }, agentLayout(all, cols)));
+  const draw = (rows: typeof all[number], cols: number, depth = 0) => text(agentRow({ rows, status: 'running', startTime: T0 - 12 * 60_000, tokenCount: 48_200, now: T0, depth }, agentLayout(all, cols, N)));
 
   it('lines every row up in shared columns, its pr, ci and tail ending at the right edge', () => {
     const rows = all.map((r) => draw(r, 100));
@@ -116,7 +118,7 @@ describe('agentRow', () => {
     expect(rows[0]).toMatch(/^r#5316 cut the 8\.0\.2 release from main +#5320 dft  ◐  running  12m   48k$/);
     expect(rows[1]).toMatch(/^r#7    parser {40,}running  12m   48k$/);
     expect(rows[2]).toMatch(/^8\.0\.2 release {40,}running  12m   48k$/);
-    expect(agentRow({ rows: release!, status: 'running', startTime: T0, tokenCount: 0, now: T0, depth: 0 }, agentLayout(all, 100))[0]?.url).toBe('https://github.com/o/r/pull/5320');
+    expect(agentRow({ rows: release!, status: 'running', startTime: T0, tokenCount: 0, now: T0, depth: 0 }, agentLayout(all, 100, N))[0]?.url).toBe('https://github.com/o/r/pull/5320');
   });
 
   it('narrows the title to the row, and a nested row by its indent, so the later columns hold', () => {
@@ -127,7 +129,7 @@ describe('agentRow', () => {
 
   it('marks inferred work in the shared columns and draws it dim', () => {
     const guessed = release!.map((r) => ({ ...r, inferred: true as const }));
-    const l = agentLayout([guessed, parser!, step!], 100);
+    const l = agentLayout([guessed, parser!, step!], 100, N);
     const r = agentRow({ rows: guessed, status: 'running', startTime: T0 - 12 * 60_000, tokenCount: 48_200, now: T0, depth: 0 }, l);
     expect(text(r)).toMatch(/^~r#5316 cut the 8\.0\.2 release from main +#5320 dft  ◐  running  12m   48k$/);
     expect(text(r).length).toBe(100);
@@ -140,5 +142,72 @@ describe('agentRow', () => {
 
   it('closes its colors without a full reset, and links the reference', () => {
     expect(ansi([{ text: 'a', bold: true, url: 'u' }, { text: 'b', color: 'red' }])).toBe('\x1b]8;;u\x1b\\\x1b[1ma\x1b[22m\x1b]8;;\x1b\\\x1b[31mb\x1b[39m');
+  });
+});
+
+describe('issue 48', () => {
+  const big = forge({ repo: 'octalide/scout', issues: [issue(48, { title: 'display references as repo#N, and truncate titles before references' })] });
+  const mach = forge({ repo: 'briar-systems/mach', issues: [issue(5330, { title: 'isa and ext in the manifest' })] });
+  const long = forge({ repo: 'briar-systems/a-rather-long-repository-name', issues: [issue(12345, { title: 'a title long enough to need cutting' })] });
+  const fs = new Map([big, mach, long].map((f) => [f.repo, f]));
+  const q = [
+    entry('q1', { issue: { repo: 'octalide/scout', number: 48 }, startedAt: T0 }),
+    entry('q2', { issue: { repo: 'briar-systems/mach', number: 5330 } }),
+    entry('q3', { issue: { repo: 'briar-systems/a-rather-long-repository-name', number: 12345 } }),
+  ];
+  const rows = rowsOf(q, fs, [], []);
+  const names = namesOf(rows.map((r) => r.entry.issue!.repo));
+
+  it('names references by repository alone across owners', () => {
+    const out = paneRows({ names, rows, feed: [{ id: 'e', kind: 'issue', repo: 'briar-systems/mach', at: T0, tags: ['opened'], text: 'issue #1 opened' }], now: T0, height: 40, cols: 120 }, 'all').map(text);
+    expect(out.some((r) => r.includes(' scout#48 '))).toBe(true);
+    expect(out.some((r) => r.includes(' mach#5330 '))).toBe(true);
+    expect(out.join('\n')).not.toMatch(/octalide\/|briar-systems\//);
+    expect(out.at(-1)).toBe(' 0s mach issue #1 opened');
+  });
+
+  it('keeps the owner only where two repositories share a name', () => {
+    const fork = forge({ repo: 'someone/scout', issues: [issue(48, { title: 'the fork' })] });
+    const both = rowsOf([...q, entry('q4', { issue: { repo: 'someone/scout', number: 48 } })], new Map([...fs, [fork.repo, fork]]), [], []);
+    const n = namesOf(both.map((r) => r.entry.issue!.repo));
+    const out = paneRows({ names: n, rows: both, feed: [], now: T0, height: 40, cols: 140 }, 'next').map(text).join('\n');
+    expect(out).toContain('someone/scout#48');
+    expect(out).toContain(' mach#5330 ');
+    const now = paneRows({ names: n, rows: both, feed: [], now: T0, height: 40, cols: 140 }, 'now').map(text).join('\n');
+    expect(now).toContain('octalide/scout#48');
+  });
+
+  it('cuts the title before the reference in a narrow pane', () => {
+    for (const cols of [60, 40, 20]) {
+      const out = paneRows({ names, rows, feed: [], now: T0, height: 40, cols }, 'next').map(text);
+      expect(out.some((r) => r.includes('a-rather-long-repository-name#12345'))).toBe(true);
+      expect(out.some((r) => r.includes('mach#5330'))).toBe(true);
+    }
+  });
+
+  it('cuts an agent row\'s title before its reference, and a list between whole references', () => {
+    const one = rows.slice(2, 3);
+    const several = rows.slice(0, 3);
+    const l = agentLayout([one, several], 50, names);
+    const row = text(agentRow({ rows: one, status: 'running', startTime: T0, tokenCount: 0, now: T0, depth: 0 }, l));
+    expect(row.startsWith('a-rather-long-repository-name#12345')).toBe(true);
+    const list = text(agentRow({ rows: several, status: 'running', startTime: T0, tokenCount: 0, now: T0, depth: 0 }, l));
+    expect(list).toMatch(/^scout#48, mach#5330 \+1 +running/);
+    const tight = agentLayout([several], 20, names);
+    expect(text(agentRow({ rows: several, status: 'running', startTime: T0, tokenCount: 0, now: T0, depth: 0 }, tight))).toMatch(/^scout#48 \+2 /);
+  });
+});
+
+describe('issue 48, steps', () => {
+  it('clips a list led by a long step, so the row keeps its right edge', () => {
+    const steps = rowsOf([entry('q1', { text: 'a step whose words run far wider than any agent row could hold', startedAt: T0 }), entry('q2', { text: 'another', startedAt: T0 })], new Map(), [], []);
+    const row = text(agentRow({ rows: steps, status: 'running', startTime: T0, tokenCount: 0, now: T0, depth: 0 }, agentLayout([steps], 60, N)));
+    expect(row.length).toBe(60);
+    expect(row).toMatch(/^a step whose .*… \+1 +running/);
+  });
+
+  it('keeps the owner of a repository outside the view where one in it shares the name', () => {
+    expect(namesOf(['octalide/scout'])('someone/scout')).toBe('someone/scout');
+    expect(namesOf(['octalide/scout'])('octalide/scout')).toBe('scout');
   });
 });

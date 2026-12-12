@@ -1,8 +1,9 @@
 import { isDone } from './checks.ts';
 import { ago, INFERRED, loopNames, oneLine, tokens } from './format.ts';
 import { describeScope } from './scope.ts';
-import type { RepoName, ScoutEvent, Spend, Subscription, Verdict } from './types.ts';
-import { conditionText, type EntryRow } from './queue.ts';
+import type { ScoutEvent, Spend, Subscription, Verdict } from './types.ts';
+import type { EntryRow } from './queue.ts';
+import { type Names, refName } from './repo.ts';
 
 // one run of text in a row, as the pane draws it; a row holding a `url` copies it when pressed, one holding `to`
 // switches the pane to that tab
@@ -20,11 +21,6 @@ const VERDICT: Record<Verdict, { mark: string; color?: string }> = {
   none: { mark: '○' },
 };
 
-// a repository named short when the pane shows one owner's repositories
-function repoLabel(repo: RepoName, owners: number): string {
-  return owners > 1 ? repo : (repo.split('/')[1] ?? repo);
-}
-
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, Math.max(0, n - 1))}…` : s);
 
 // where an entry points: its pr, else its issue
@@ -39,10 +35,10 @@ function linked(row: Row, url: string | undefined): Row {
   return first && url ? [{ ...first, url }, ...rest] : row;
 }
 
-// an entry's name in the issue column: its issue reference, short when one owner holds everything shown, or `step`
-function nameOf(row: EntryRow, owners: number): string {
+// an entry's name in the issue column: its issue reference, or `step`
+function nameOf(row: EntryRow, names: Names): string {
   const i = row.entry.issue;
-  return i ? `${repoLabel(i.repo, owners)}#${i.number}` : 'step';
+  return i ? refName(names, i.repo, i.number) : 'step';
 }
 
 // a step's completion condition, short enough for the pr column
@@ -60,13 +56,15 @@ const PR_W = 10;
 const CI_W = 5;
 const TITLE_MIN = 12;
 
-function layoutOf(rows: readonly EntryRow[], owners: number, cols: number): Layout {
+// the issue column holds its longest reference whole, so a narrow pane cuts the agent column, then the title, and never
+// a reference
+function layoutOf(rows: readonly EntryRow[], names: Names, cols: number): Layout {
   const span = (xs: string[], lo: number, hi: number) => Math.min(hi, Math.max(lo, ...xs.map((x) => x.length)));
-  const issue = span(rows.map((r) => nameOf(r, owners)), 'issue'.length, 14);
+  const issue = Math.max('issue'.length, ...rows.map((r) => nameOf(r, names).length));
   const agent = span(rows.map(agentText), 'agent'.length, 14);
   const fixed = MARK + issue + GAP + GAP + PR_W + GAP + CI_W;
   const wide = cols - fixed - GAP - agent;
-  return wide >= TITLE_MIN ? { issue, title: wide, pr: PR_W, ci: CI_W, agent } : { issue, title: Math.max(10, cols - fixed), pr: PR_W, ci: CI_W, agent: 0 };
+  return wide >= TITLE_MIN ? { issue, title: wide, pr: PR_W, ci: CI_W, agent } : { issue, title: Math.max(0, cols - fixed), pr: PR_W, ci: CI_W, agent: 0 };
 }
 
 // segments clipped to `w` columns and padded out to it
@@ -116,31 +114,31 @@ function agentText(row: EntryRow): string {
 }
 
 // an entry under way: its ci verdict marks it, and its failing jobs take one more line
-function activeRows(row: EntryRow, owners: number, l: Layout): Row[] {
+function activeRows(row: EntryRow, names: Names, l: Layout): Row[] {
   const open = row.pull?.state === 'open';
   const v = VERDICT[open ? row.verdict : 'none'];
   const ci = open && row.checks.length ? `${row.checks.filter((c) => isDone(c.state)).length}/${row.checks.length}` : '';
   const tone = v.color ? { color: v.color } : { dim: true };
-  const head = tableRow(l, { text: v.mark, ...tone }, { text: nameOf(row, owners), bold: true }, titleCell(row), { text: prText(row), dim: true }, { text: ci, ...tone }, { text: agentText(row), color: 'cyan' });
+  const head = tableRow(l, { text: v.mark, ...tone }, { text: nameOf(row, names), bold: true }, titleCell(row), { text: prText(row), dim: true }, { text: ci, ...tone }, { text: agentText(row), color: 'cyan' });
   const failed = row.jobs.filter((j) => isDone(j.state)).map((j) => j.name);
   return failed.length ? [linked(head, urlOf(row)), [{ text: ' '.repeat(MARK + 2) }, { text: `✗ ${failed.join(', ')}`, color: 'red' }]] : [linked(head, urlOf(row))];
 }
 
-function queuedRow(row: EntryRow, k: number, owners: number, l: Layout): Row {
-  return linked(tableRow(l, { text: String(k + 1), dim: true }, { text: nameOf(row, owners), bold: row.entry.issue !== undefined }, titleCell(row), { text: row.entry.issue ? '' : conditionShort(row), dim: true }, { text: '' }, { text: agentText(row), color: 'cyan' }), urlOf(row));
+function queuedRow(row: EntryRow, k: number, names: Names, l: Layout): Row {
+  return linked(tableRow(l, { text: String(k + 1), dim: true }, { text: nameOf(row, names), bold: row.entry.issue !== undefined }, titleCell(row), { text: row.entry.issue ? '' : conditionShort(row), dim: true }, { text: '' }, { text: agentText(row), color: 'cyan' }), urlOf(row));
 }
 
 // a finished entry, with how long ago it finished at the end of its title
-function doneRow(row: EntryRow, owners: number, now: number, l: Layout): Row {
+function doneRow(row: EntryRow, names: Names, now: number, l: Layout): Row {
   const e = row.entry;
   const age = ` ${ago(e.doneAt ?? now, now).padStart(3)}`;
-  const title = [...fit(titleCell(row, true), l.title - age.length), { text: age, dim: true }];
-  return linked(tableRow(l, { text: '✓', color: e.doneBy === 'released' ? 'green' : 'magenta' }, { text: nameOf(row, owners), dim: true }, title, { text: row.pull ? prText(row) : '', dim: true }, { text: '' }, { text: '' }), urlOf(row));
+  const title = l.title > age.length ? [...fit(titleCell(row, true), l.title - age.length), { text: age, dim: true }] : [];
+  return linked(tableRow(l, { text: '✓', color: e.doneBy === 'released' ? 'green' : 'magenta' }, { text: nameOf(row, names), dim: true }, title, { text: row.pull ? prText(row) : '', dim: true }, { text: '' }, { text: '' }), urlOf(row));
 }
 
 // a subscription: what it watches, the tags and ci it takes and until when, and the agent it delivers to
-function watchRows(subs: readonly Subscription[], owners: number): Row[] {
-  const scopes = subs.map((w) => describeScope({ scope: w.scope, repo: repoLabel(w.repo, owners) as RepoName }));
+function watchRows(subs: readonly Subscription[], names: Names): Row[] {
+  const scopes = subs.map((w) => describeScope(w, names));
   const width = Math.max(...scopes.map((x) => x.length));
   return subs.map((w, k) => {
     const until = w.until === undefined ? '' : typeof w.until === 'string' ? `until ${w.until}` : `until ${w.until.at}`;
@@ -149,30 +147,30 @@ function watchRows(subs: readonly Subscription[], owners: number): Row[] {
   });
 }
 
-function eventRow(e: ScoutEvent, owners: number, now: number): Row {
+function eventRow(e: ScoutEvent, names: Names, now: number): Row {
   const failed = e.tags.includes('failure') || e.tags.includes('stalled');
   const good = e.tags.includes('success') || e.tags.includes('merged') || e.tags.includes('published');
   return [
     { text: `${ago(e.at, now).padStart(3)} `, dim: true, ...(e.url ? { url: e.url } : {}) },
-    { text: `${repoLabel(e.repo, owners)} `, color: 'cyan' },
+    { text: `${names(e.repo)} `, color: 'cyan' },
     { text: e.text, ...(failed ? { color: 'red' } : good ? { color: 'green' } : {}) },
   ];
 }
 
-export type PaneInput = { rows: readonly EntryRow[]; feed: readonly ScoutEvent[]; subs?: readonly Subscription[]; now: number; height: number; cols: number; failing?: string; unreadable?: string };
+// names: how the session names repositories, one rule for every reference the pane shows
+export type PaneInput = { rows: readonly EntryRow[]; feed: readonly ScoutEvent[]; subs?: readonly Subscription[]; names: Names; now: number; height: number; cols: number; failing?: string; unreadable?: string };
 
 // finished entries shown in the pane; the rest stay in view queue
 export const DONE_SHOWN = 3;
 // waiting entries shown before the rest fold into a count
 const NEXT_SHOWN = 8;
 
-type Sections = { owners: number; done: EntryRow[]; active: EntryRow[]; queued: EntryRow[]; subs: readonly Subscription[]; feed: readonly ScoutEvent[] };
+type Sections = { names: Names; done: EntryRow[]; active: EntryRow[]; queued: EntryRow[]; subs: readonly Subscription[]; feed: readonly ScoutEvent[] };
 
 function sectionsOf(p: PaneInput): Sections {
   const subs = p.subs ?? [];
-  const owners = new Set([...p.rows.flatMap((r) => (r.entry.issue ? [r.entry.issue.repo] : r.entry.when ? [r.entry.when.repo] : [])), ...p.feed.map((e) => e.repo), ...subs.map((w) => w.repo)].map((r) => r.split('/')[0])).size;
   return {
-    owners,
+    names: p.names,
     done: p.rows.filter((r) => r.state === 'done').sort((a, b) => (a.entry.doneAt ?? 0) - (b.entry.doneAt ?? 0)),
     active: p.rows.filter((r) => r.state === 'active'),
     queued: p.rows.filter((r) => r.state === 'queued'),
@@ -235,55 +233,55 @@ export function paneRows(p: PaneInput, tab: Tab = 'all'): Row[] {
   switch (tab) {
     case 'done': {
       if (!s.done.length) return [...out, [{ text: 'nothing done yet', dim: true }]];
-      const l = layoutOf(s.done, s.owners, p.cols);
-      return [...out, headerRow(l), ...newest(s.done).map((r) => doneRow(r, s.owners, p.now, l))];
+      const l = layoutOf(s.done, s.names, p.cols);
+      return [...out, headerRow(l), ...newest(s.done).map((r) => doneRow(r, s.names, p.now, l))];
     }
     case 'now': {
       if (!s.active.length) return [...out, [{ text: 'nothing under way', dim: true }]];
-      const l = layoutOf(s.active, s.owners, p.cols);
-      return [...out, headerRow(l), ...s.active.flatMap((r) => activeRows(r, s.owners, l))];
+      const l = layoutOf(s.active, s.names, p.cols);
+      return [...out, headerRow(l), ...s.active.flatMap((r) => activeRows(r, s.names, l))];
     }
     case 'next': {
       if (!s.queued.length) return [...out, [{ text: 'nothing waiting', dim: true }]];
-      const l = layoutOf(s.queued, s.owners, p.cols);
-      return [...out, headerRow(l), ...s.queued.map((r, k) => queuedRow(r, k, s.owners, l))];
+      const l = layoutOf(s.queued, s.names, p.cols);
+      return [...out, headerRow(l), ...s.queued.map((r, k) => queuedRow(r, k, s.names, l))];
     }
     case 'watching':
-      return [...out, ...(s.subs.length ? watchRows(s.subs, s.owners) : [[{ text: 'nothing watched', dim: true }]])];
+      return [...out, ...(s.subs.length ? watchRows(s.subs, s.names) : [[{ text: 'nothing watched', dim: true }]])];
     case 'events':
-      return [...out, ...(s.feed.length ? newest(s.feed).map((e) => eventRow(e, s.owners, p.now)) : [[{ text: 'none yet', dim: true }]])];
+      return [...out, ...(s.feed.length ? newest(s.feed).map((e) => eventRow(e, s.names, p.now)) : [[{ text: 'none yet', dim: true }]])];
   }
 }
 
 // the overview, top to bottom as a timeline: the last few finished entries, what is under way, what waits, what is
 // watched, then as many of the latest events as fit
 function overviewRows(p: PaneInput, s: Sections, above: number): Row[] {
-  const { owners, done, active, queued } = s;
-  const l = layoutOf([...done.slice(-DONE_SHOWN), ...active, ...queued.slice(0, NEXT_SHOWN)], owners, p.cols);
+  const { names, done, active, queued } = s;
+  const l = layoutOf([...done.slice(-DONE_SHOWN), ...active, ...queued.slice(0, NEXT_SHOWN)], names, p.cols);
   const out: Row[] = [];
   if (done.length) {
     const shown = done.slice(-DONE_SHOWN);
     out.push(heading('DONE', 'done', [{ text: `  ${done.length}${done.length > shown.length ? `, last ${shown.length}` : ''}`, dim: true }], done.length > shown.length), headerRow(l));
-    for (const r of shown) out.push(doneRow(r, owners, p.now, l));
+    for (const r of shown) out.push(doneRow(r, names, p.now, l));
     out.push([]);
   }
   out.push(nowHeading(active));
   if (!active.length) out.push([{ text: 'nothing under way', dim: true }]);
   else if (!done.length) out.push(headerRow(l));
-  for (const r of active) out.push(...activeRows(r, owners, l));
+  for (const r of active) out.push(...activeRows(r, names, l));
   if (queued.length) {
     out.push([], heading('NEXT', 'next', [{ text: `  ${queued.length}`, dim: true }], queued.length > NEXT_SHOWN));
     if (!done.length && !active.length) out.push(headerRow(l));
-    queued.slice(0, NEXT_SHOWN).forEach((r, k) => out.push(queuedRow(r, k, owners, l)));
+    queued.slice(0, NEXT_SHOWN).forEach((r, k) => out.push(queuedRow(r, k, names, l)));
     if (queued.length > NEXT_SHOWN) out.push([{ text: `   +${queued.length - NEXT_SHOWN} more under next`, dim: true }]);
   }
-  if (s.subs.length) out.push([], heading('WATCHING', 'watching', [{ text: `  ${s.subs.length}`, dim: true }]), ...watchRows(s.subs, owners));
+  if (s.subs.length) out.push([], heading('WATCHING', 'watching', [{ text: `  ${s.subs.length}`, dim: true }]), ...watchRows(s.subs, names));
   const room = p.height - above - out.length - 2;
   if (room > 0) {
     const shown = s.feed.slice(-room).reverse();
     out.push([], heading('EVENTS', 'events', [], s.feed.length > shown.length));
     if (!shown.length) out.push([{ text: 'none yet', dim: true }]);
-    for (const e of shown) out.push(eventRow(e, owners, p.now));
+    for (const e of shown) out.push(eventRow(e, names, p.now));
   }
   return out;
 }
@@ -304,10 +302,9 @@ export type AgentRowInput = { rows: readonly EntryRow[]; status: string; startTi
 
 // the columns every row scout draws in the agent list shares, so they line up: the reference, the title, which takes
 // the rest of the row so the pr, ci and tail end at its right edge, and whether any row has a pr. a step, or several
-// entries, spans the reference and title columns
-export type AgentLayout = { name: number; title: number; pr: boolean };
+// entries, spans the reference and title columns. names is how the session names repositories
+export type AgentLayout = { name: number; title: number; pr: boolean; names: Names };
 
-const NAME_MAX = 24;
 const STATUS_W = 7;
 // the pr column: gap, the pr, a space and its ci mark
 const AGENT_PR = 2 + PR_W + 2;
@@ -317,16 +314,41 @@ const TAIL = 2 + STATUS_W + 2 + 3 + 2 + 4;
 const spans = (rows: readonly EntryRow[]): boolean => rows.length !== 1 || !rows[0]!.entry.issue;
 // inferred work is led by its mark
 const mark = (rows: readonly EntryRow[]): string => (rows.length === 1 && rows[0]!.inferred ? INFERRED : '');
-const refText = (r: EntryRow): string => `${mark([r])}${nameOf(r, 1)}`;
-const spanText = (rows: readonly EntryRow[]): string => `${mark(rows)}${rows.map((r) => (r.entry.issue ? nameOf(r, 1) : oneLine(r.title))).join(', ')}`;
+const refText = (r: EntryRow, names: Names): string => `${mark([r])}${nameOf(r, names)}`;
 
-// one layout from the work of every agent row scout draws, for a top-level row of `cols` columns
-export function agentLayout(all: readonly (readonly EntryRow[])[], cols: number): AgentLayout {
+// what a spanning row lists: each entry's reference, or a step's words
+const spanItems = (rows: readonly EntryRow[], names: Names): { text: string; ref: boolean }[] => rows.map((r) => (r.entry.issue ? { text: nameOf(r, names), ref: true } : { text: oneLine(r.title), ref: false }));
+
+// the least a spanning row shows, which the layout keeps room for when it leads with a reference: that reference and
+// the count of the rest
+const spanLead = (rows: readonly EntryRow[], names: Names): string => {
+  const items = spanItems(rows, names);
+  return items[0]?.ref ? `${mark(rows)}${items[0].text}${items.length > 1 ? ` +${items.length - 1}` : ''}` : '';
+};
+
+// a spanning row's list in n columns, cut between items with the rest counted, so no reference is cut; a step leading
+// the list is clipped like any title
+function spanCell(rows: readonly EntryRow[], names: Names, n: number): string {
+  const items = spanItems(rows, names);
+  const lead = mark(rows);
+  const more = (k: number) => (k < items.length ? ` +${items.length - k}` : '');
+  const text = (k: number) => `${lead}${items.slice(0, k).map((x) => x.text).join(', ')}${more(k)}`;
+  let k = items.length;
+  while (k > 1 && text(k).length > n) k--;
+  if (text(k).length <= n || items[0]!.ref) return text(k).padEnd(n);
+  const room = n - more(1).length;
+  return room > 0 ? `${clip(`${lead}${items[0]!.text}`, room)}${more(1)}`.padEnd(n) : cell(more(1).trim(), n);
+}
+
+// one layout from the work of every agent row scout draws, for a top-level row of `cols` columns. the reference column
+// holds the longest reference whole; the title takes what is left, down to nothing
+export function agentLayout(all: readonly (readonly EntryRow[])[], cols: number, names: Names): AgentLayout {
   const single = all.filter((rows) => !spans(rows)).map((rows) => rows[0]!);
-  const name = Math.min(NAME_MAX, Math.max(1, ...single.map((r) => refText(r).length)));
+  const leads = all.filter(spans).map((rows) => spanLead(rows, names).length - 1);
+  const name = Math.max(1, ...single.map((r) => refText(r, names).length), ...leads);
   const pr = all.some((rows) => rows.length === 1 && rows[0]!.pull !== undefined);
   const room = cols - name - 1 - (pr ? AGENT_PR : 0) - TAIL;
-  return { name, title: Math.max(0, room), pr };
+  return { name, title: Math.max(0, room), pr, names };
 }
 
 // text cut or padded to exactly n columns
@@ -341,8 +363,8 @@ export function agentRow(a: AgentRowInput, l: AgentLayout): Row {
   const link = one ? linkOf(one) : {};
   const tone = one?.inferred ? { dim: true } : { bold: true };
   const head: Row = spans(a.rows)
-    ? [{ text: cell(spanText(a.rows), l.name + 1 + title), ...tone, ...link }]
-    : [{ text: cell(refText(one!), l.name), ...tone, ...link }, { text: ` ${cell(oneLine(one!.title), title)}`, ...(one!.inferred ? { dim: true } : {}) }];
+    ? [{ text: spanCell(a.rows, l.names, l.name + 1 + title), ...tone, ...link }]
+    : [{ text: refText(one!, l.names).padEnd(l.name), ...tone, ...link }, { text: title ? ` ${cell(oneLine(one!.title), title)}` : ' ', ...(one!.inferred ? { dim: true } : {}) }];
   const mid: Row = [];
   if (l.pr) {
     const p = one?.pull;

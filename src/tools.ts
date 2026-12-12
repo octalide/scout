@@ -3,8 +3,8 @@ import { fromJobs, type RestJobs } from './forge.ts';
 import { checkSummary, entryLine, eventLine, issueLine, jobLine, pullLine, queueText, runLine, spendLines, subscriptionLine } from './format.ts';
 import type { GitHub } from './github.ts';
 import { trimLog } from './log.ts';
-import { assign, type EntryRow, entryName, findEntry, revertKey, nextId, parseCondition, parseIssue, type Place, place, stateOf } from './queue.ts';
-import { isRepoName, itemKey } from './repo.ts';
+import { assign, type EntryRow, entryName, findEntry, revertKey, nextId, parseCondition, parseIssue, type Place, place, resolveRepo, sessionRepos, stateOf } from './queue.ts';
+import { itemKey, type Names, namesOf, refName } from './repo.ts';
 import { parseScope } from './scope.ts';
 import type { CiFilter, Entry, Forge, RepoName, ScoutEvent, Spends, Subscription, Until } from './types.ts';
 import { endedBy } from './watch.ts';
@@ -45,7 +45,7 @@ export type Tool = {
   run: (env: ToolEnv, input: Record<string, unknown>, agent: string | undefined) => Promise<string>;
 };
 
-const repoProp = { type: 'string', description: 'owner/name; defaults to the repository of the session\'s checkout' };
+const repoProp = { type: 'string', description: 'owner/name, or a name the session knows; defaults to the repository of the session\'s checkout' };
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
 const int = (v: unknown): number | undefined => (typeof v === 'number' && Number.isInteger(v) && v > 0 ? v : typeof v === 'string' && /^#?\d+$/.test(v.trim()) ? Number(v.trim().replace('#', '')) : undefined);
@@ -56,8 +56,12 @@ function need<T>(v: T | undefined, what: string): T {
   return v;
 }
 
-function repoOf(env: ToolEnv, given: unknown): RepoName {
-  if (isRepoName(given)) return given;
+// every repository the session shows, those a name alone is read against and one view names
+const known = async (env: ToolEnv): Promise<RepoName[]> => sessionRepos(await env.queue(), await env.subscriptions(), await env.feed(), env.home());
+
+function repoOf(env: ToolEnv, given: unknown, repos: readonly RepoName[]): RepoName {
+  const g = str(given);
+  if (g !== undefined) return resolveRepo(g, repos);
   if (given !== undefined && given !== '') throw new Error(`repo ${String(given)} is not owner/name`);
   return need(env.home(), 'this session is not in a github checkout: pass repo as owner/name');
 }
@@ -110,7 +114,7 @@ async function takerOf(env: ToolEnv, given: unknown, caller: string | undefined)
 const queue: Tool = {
   name: 'queue',
   description:
-    "The session's queue of work, which is also its timeline: issues and free-form steps in the order they are meant to happen, each stamped as it starts and finishes. The scout pane shows what finished last, what is under way and what is next. add takes items, each an issue (owner/repo#12, #12 or 12 in repo) or a step of free text, such as a release or a pin bump; a step's when completes it on its own: \"release [owner/repo] <tag glob>\" or \"merged [owner/repo]#<pr>\". An issue finishes when it closes. An issue starts on its own when a loop sits on its branch (feat/12, fix/12), or when a subagent's description (or name) names it (owner/repo#12, or #12 in its repository), once scout sees it is an issue, and joins the queue if it is not in it. A step starts when a subagent's description names one of its references or its work. A subagent in its parent's directory is not placed by that branch. How work is split is yours to choose, and nothing needs an agent: work inline, or spawn agents as you like. Optionally, start with agent (an id or name) gives the entries to a subagent, and a subagent's own start takes them for itself; an agent holds what it was last given, and its row in the agent list shows that entry, its pr and ci. An agent given nothing is shown by the open issues and steps its description names, else its own branch. move places entries (at: end, top, before <entry>, after <entry>), start and done mark them, undo puts a started or done entry back to waiting, remove drops them, clear drops every done entry. Entries are named by id (q3) or by issue. Plan a run of work by adding it in order in one call.",
+    "The session's queue of work, which is also its timeline: issues and free-form steps in the order they are meant to happen, each stamped as it starts and finishes. The scout pane shows what finished last, what is under way and what is next. add takes items, each an issue (owner/repo#12, repo#12 for a repository the session knows, #12 or 12 in repo) or a step of free text, such as a release or a pin bump; a step's when completes it on its own: \"release [owner/repo] <tag glob>\" or \"merged [owner/repo]#<pr>\". An issue finishes when it closes. An issue starts on its own when a loop sits on its branch (feat/12, fix/12), or when a subagent's description (or name) names it (owner/repo#12, repo#12, or #12 in its repository), once scout sees it is an issue, and joins the queue if it is not in it. A step starts when a subagent's description names one of its references or its work. A subagent in its parent's directory is not placed by that branch. How work is split is yours to choose, and nothing needs an agent: work inline, or spawn agents as you like. Optionally, start with agent (an id or name) gives the entries to a subagent, and a subagent's own start takes them for itself; an agent holds what it was last given, and its row in the agent list shows that entry, its pr and ci. An agent given nothing is shown by the open issues and steps its description names, else its own branch. move places entries (at: end, top, before <entry>, after <entry>), start and done mark them, undo puts a started or done entry back to waiting, remove drops them, clear drops every done entry. Entries are named by id (q3) or by issue. Plan a run of work by adding it in order in one call.",
   placement: { isDeferred: false, searchHint: 'session queue plan timeline issues steps', whenToUse: 'Plan, reorder, start or finish the issues and steps of this session.' },
   inputSchema: {
     type: 'object',
@@ -128,7 +132,8 @@ const queue: Tool = {
   async run(env, input, caller) {
     const action = str(input.action) as (typeof ACTIONS)[number] | undefined;
     if (!action || !ACTIONS.includes(action)) throw new Error(`action is one of ${ACTIONS.join(', ')}`);
-    const home = isRepoName(input.repo) ? input.repo : env.home();
+    const repos = await known(env);
+    const home = str(input.repo) ? resolveRepo(str(input.repo)!, repos) : env.home();
     const items = Array.isArray(input.items) ? input.items.map((i) => String(i).trim()).filter(Boolean) : [];
     const now = env.now();
     let said = '';
@@ -142,29 +147,30 @@ const queue: Tool = {
     }
     if (!items.length) throw new Error(`${action} takes items`);
     if (action === 'add') {
-      const when = str(input.when) ? parseCondition(str(input.when)!, home) : undefined;
+      const when = str(input.when) ? parseCondition(str(input.when)!, home, repos) : undefined;
       const note = str(input.note);
-      const issues = items.map((i) => (/^[\w./-]*#?\d+$/.test(i) ? parseIssue(i, home) : undefined));
+      const issues = items.map((i) => (/^[\w./-]*#?\d+$/.test(i) ? parseIssue(i, home, repos) : undefined));
       const closed = new Set<string>();
       for (const i of issues) {
         if (!i) continue;
         const f = await env.forge(i.repo).catch(() => undefined);
         if (f?.issues.find((x) => x.number === i.number)?.state === 'closed') closed.add(itemKey(i.repo, i.number));
       }
+      const names = namesOf(repos);
       await env.setQueue((q) => {
         const fresh: Entry[] = [];
         const skipped: string[] = [];
         let all = [...q];
         items.forEach((text, k) => {
           const issue = issues[k];
-          if (issue && closed.has(itemKey(issue.repo, issue.number))) return void skipped.push(`${itemKey(issue.repo, issue.number)} is closed`);
+          if (issue && closed.has(itemKey(issue.repo, issue.number))) return void skipped.push(`${refName(names, issue.repo, issue.number)} is closed`);
           const held = issue ? all.find((e) => e.issue?.repo === issue.repo && e.issue.number === issue.number && stateOf(e) !== 'done') : undefined;
-          if (held) return void skipped.push(`${entryName(held)} is already ${held.id}`);
+          if (held) return void skipped.push(`${entryName(held, names)} is already ${held.id}`);
           const e: Entry = { id: nextId(all), ...(issue ? { issue } : { text }), ...(when && !issue ? { when } : {}), ...(note ? { note } : {}), source: 'queue', addedAt: now };
           fresh.push(e);
           all = [...all, e];
         });
-        said = [fresh.length ? `added ${fresh.map((e) => `${e.id} ${entryName(e)}`).join(', ')}` : 'added nothing', ...skipped].join('\n');
+        said = [fresh.length ? `added ${fresh.map((e) => `${e.id} ${entryName(e, names)}`).join(', ')}` : 'added nothing', ...skipped].join('\n');
         return fresh.length ? place(q, fresh, placeOf(str(input.at), q, home)) : q;
       });
       return said;
@@ -178,7 +184,7 @@ const queue: Tool = {
         return e;
       });
       if (action === 'undo' || action === 'remove') undone = named.map(revertKey).filter((k): k is string => k !== undefined);
-      const out = act(action, q, named, { now, taker, at: () => placeOf(str(input.at), q, home) });
+      const out = act(action, q, named, { now, taker, names: namesOf(repos), at: () => placeOf(str(input.at), q, home) });
       said = out.said;
       // a loop's own call on an entry settles it: the tracker's mark goes
       const ids = new Set(named.map((e) => e.id));
@@ -190,9 +196,9 @@ const queue: Tool = {
 };
 
 // one queue action on the entries a call named, and what it says it did
-function act(action: Exclude<(typeof ACTIONS)[number], 'add' | 'clear'>, q: Entry[], named: Entry[], o: { now: number; taker: string | undefined; at: () => Place }): { queue: Entry[]; said: string } {
+function act(action: Exclude<(typeof ACTIONS)[number], 'add' | 'clear'>, q: Entry[], named: Entry[], o: { now: number; taker: string | undefined; names: Names; at: () => Place }): { queue: Entry[]; said: string } {
   const ids = new Set(named.map((e) => e.id));
-  const list = named.map((e) => `${e.id} ${entryName(e)}`).join(', ');
+  const list = named.map((e) => `${e.id} ${entryName(e, o.names)}`).join(', ');
   switch (action) {
     case 'move':
       return { queue: place(q, named, o.at()), said: `moved ${list}` };
@@ -244,9 +250,11 @@ const watch: Tool = {
   async run(env, input, agent) {
     const now = env.now();
     const action = str(input.action);
+    const repos = await known(env);
     if (action === 'list') {
       const subs = await env.subscriptions();
-      return subs.length ? subs.map((s) => subscriptionLine(s, now)).join('\n') : 'no subscriptions';
+      const names = namesOf(repos);
+      return subs.length ? subs.map((s) => subscriptionLine(s, now, names)).join('\n') : 'no subscriptions';
     }
     if (action === 'unsubscribe') {
       const id = need(str(input.id), 'unsubscribe takes the subscription id');
@@ -255,7 +263,7 @@ const watch: Tool = {
       return found ? `unsubscribed ${id}` : `no subscription ${id}`;
     }
     if (action !== 'subscribe') throw new Error('action is subscribe, unsubscribe or list');
-    const repo = repoOf(env, input.repo);
+    const repo = repoOf(env, input.repo, repos);
     const scope = parseScope(str(input.scope));
     const ci = (str(input.ci) ?? 'failures') as CiFilter;
     if (!CI.includes(ci)) throw new Error(`ci is ${CI.join(', ')}`);
@@ -267,7 +275,7 @@ const watch: Tool = {
     const over = settledNow(s, forge) ?? endedBy(s, forge);
     if (over) return `not subscribed, nothing left to wait for: ${over}`;
     await env.setSubscriptions((subs) => [...subs, s]);
-    return `subscribed ${s.id}: ${subscriptionLine(s, now)}`;
+    return `subscribed ${s.id}: ${subscriptionLine(s, now, namesOf(repos))}`;
   },
 };
 
@@ -290,23 +298,25 @@ const view: Tool = {
   async run(env, input) {
     const now = env.now();
     const what = str(input.what);
+    const repos = await known(env);
+    const names = namesOf(repos);
     switch (what) {
       case 'queue':
-        return queueText(await env.rows(), now);
+        return queueText(await env.rows(), now, names);
       case 'next': {
         const row = (await env.rows()).find((r) => r.state === 'queued');
-        return row ? entryLine(row, now) : 'nothing waits in the queue';
+        return row ? entryLine(row, now, names) : 'nothing waits in the queue';
       }
       case 'events': {
         const feed = await env.feed();
-        return feed.length ? feed.slice(-40).map((e) => eventLine(e, now)).join('\n') : 'no events yet';
+        return feed.length ? feed.slice(-40).map((e) => eventLine(e, now, names)).join('\n') : 'no events yet';
       }
       case 'rates': {
         const pools = Object.entries(env.gh.rates).map(([pool, r]) => `${pool}: ${r.remaining}/${r.limit}, resets in ${Math.max(0, Math.round((r.resetAt - now) / 60_000))}m`);
         return [...(pools.length ? pools : ['no requests yet']), ...spendLines(await env.spends())].join('\n');
       }
     }
-    const repo = repoOf(env, input.repo);
+    const repo = repoOf(env, input.repo, repos);
     const forge = await env.forge(repo);
     switch (what) {
       case 'issues':
@@ -321,7 +331,7 @@ const view: Tool = {
         const comments = await env.gh.get<{ user: { login: string } | null; created_at: string; body: string }[]>(`repos/${repo}/issues/${n}/comments?per_page=100`);
         const pull = pullFor(n, forge.pulls);
         return [
-          `${itemKey(repo, n)} [${i.state}] ${i.title} · by ${i.user?.login ?? 'ghost'}${i.labels.length ? ` · [${i.labels.map((l) => l.name).join(', ')}]` : ''}`,
+          `${refName(names, repo, n)} [${i.state}] ${i.title} · by ${i.user?.login ?? 'ghost'}${i.labels.length ? ` · [${i.labels.map((l) => l.name).join(', ')}]` : ''}`,
           i.html_url,
           ...(pull && !i.pull_request ? [`pr: ${pullLine(pull)}`] : []),
           '',
@@ -360,7 +370,7 @@ const log: Tool = {
     },
   },
   async run(env, input) {
-    const repo = repoOf(env, input.repo);
+    const repo = repoOf(env, input.repo, await known(env));
     const opts = { ...(str(input.grep) ? { grep: str(input.grep)! } : {}), ...(int(input.tail) ? { tail: int(input.tail)! } : {}), errors: !str(input.grep) && !int(input.tail) };
     const job = int(input.job);
     if (job !== undefined) return trimLog(await env.gh.redirected(`repos/${repo}/actions/jobs/${job}/logs`), opts);

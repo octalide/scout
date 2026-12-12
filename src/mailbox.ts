@@ -1,4 +1,5 @@
-import type { Letter, ScoutEvent } from './types.ts';
+import type { Names } from './repo.ts';
+import type { Letter, RepoName, ScoutEvent } from './types.ts';
 
 export type Timer = { cancel: () => void };
 
@@ -16,6 +17,8 @@ export type MailHost = {
   status: (agent: string) => Promise<string | undefined>;
   after: (ms: number, fn: () => Promise<void>) => Timer;
   log: (line: string) => void;
+  // how the session names repositories now, for each letter's header
+  names: () => Promise<Names>;
 };
 
 // how long a letter waits for its agent's next tool call before it goes by message
@@ -24,14 +27,14 @@ export const GRACE_MS = 60_000;
 const FINISHED: ReadonlySet<string> = new Set(['completed', 'failed', 'killed']);
 
 // events as one text: grouped under a header per repository, each with its detail and link
-export function deliveryText(events: readonly ScoutEvent[]): string {
-  const groups = new Map<string, string[]>();
+export function deliveryText(events: readonly ScoutEvent[], names: Names): string {
+  const groups = new Map<RepoName, string[]>();
   for (const e of events) {
     const lines = groups.get(e.repo) ?? [];
     lines.push(e.text, ...(e.detail ?? []).map((d) => `  ${d}`), ...(e.url ? [`  ${e.url}`] : []));
     groups.set(e.repo, lines);
   }
-  return [...groups].map(([repo, lines]) => [`[scout ${repo}]`, ...lines].join('\n')).join('\n\n');
+  return [...groups].map(([repo, lines]) => [`[scout ${names(repo)}]`, ...lines].join('\n')).join('\n\n');
 }
 
 // where a letter lands. one for the main loop rides its next tool call while a turn runs; between turns, every letter
@@ -73,7 +76,7 @@ export class Mailbox {
     if (!mine.length) return undefined;
     this.disarm(agent ?? '');
     await this.host.save(this.waiting);
-    return deliveryText(mine.map((l) => l.event));
+    return deliveryText(mine.map((l) => l.event), await this.host.names());
   }
 
   turnStarted(): void {

@@ -3,11 +3,11 @@ import type { EngineInterface, Register } from 'claude-code';
 import { GitHub } from '../src/github.ts';
 import { Mailbox } from '../src/mailbox.ts';
 import { busy, RepoPoller } from '../src/poller.ts';
-import { repoOfRemote } from '../src/repo.ts';
+import { type Names, namesOf, repoOfRemote } from '../src/repo.ts';
 import { describeScope } from '../src/scope.ts';
 import { TOOLS, type ToolEnv } from '../src/tools.ts';
 import { agentLayout, agentRow, ansi, paneRows, type Row, statusText, type Tab, TABS, tabCounts, tabTitle, trackerRow } from '../src/view.ts';
-import { agentRows, applyChanges, pinnedOf, reconcile, reposOf, rowsOf, settled, workOf } from '../src/queue.ts';
+import { agentRows, applyChanges, pinnedOf, reconcile, reposOf, rowsOf, sessionRepos, settled, workOf } from '../src/queue.ts';
 import type { Entry, Forge, Guess, Letter, RepoName, ScoutEvent, Spends, Subscription, Tracker } from '../src/types.ts';
 import { choicesOf, MAIN, MAX_TOKENS, MESSAGES_FIRST, MODEL, NO_SPENDS, parseReply, promptOf, SYSTEM, spent, TIMEOUT_MS, TRACK_EVERY, total, transcriptLines } from '../src/infer.ts';
 import { endedBy, expired, matches, retiredBy } from '../src/watch.ts';
@@ -149,7 +149,7 @@ async function pollRepo($: $, r: Runtime, repo: RepoName, pinned: number[], now:
 
 // each event to every subscription that takes it, and what is left of the subscriptions after: one that ran its
 // course, expired, or whose end the forge already shows goes, the last told to its loop as one line
-async function deliver(r: Runtime, events: readonly ScoutEvent[], subs: readonly Subscription[], now: number): Promise<Subscription[]> {
+async function deliver(r: Runtime, events: readonly ScoutEvent[], subs: readonly Subscription[], now: number, names: Names): Promise<Subscription[]> {
   const keep: Subscription[] = [];
   for (const s of subs) {
     const f = r.forges.get(s.repo);
@@ -161,15 +161,24 @@ async function deliver(r: Runtime, events: readonly ScoutEvent[], subs: readonly
       if (retiredBy(e, s)) done = true;
     }
     const ended = done || expired(s, now) ? undefined : endedBy(s, f);
-    if (ended) await r.mailbox.receive(endedEvent(s, ended, now), s.agent);
+    if (ended) await r.mailbox.receive(endedEvent(s, ended, now, names), s.agent);
     if (!done && !ended && !expired(s, now)) keep.push(s);
   }
   return keep;
 }
 
-function endedEvent(s: Subscription, line: string, now: number): ScoutEvent {
+// the repository of the main loop's checkout
+const homeOf = (seats: readonly Seat[]): RepoName | undefined => seats.find((s) => s.loop.id === undefined)?.repo;
+
+// every repository the session shows, which one rule names for the pane, the agent rows, the tools and every delivered
+// event, and against which a name alone is read
+async function sessionReposNow($: $, seats: readonly Seat[]): Promise<RepoName[]> {
+  return sessionRepos(await read($, queueAtom), await read($, subsAtom), await read($, feedAtom), homeOf(seats));
+}
+
+function endedEvent(s: Subscription, line: string, now: number, names: Names): ScoutEvent {
   const kind = s.scope.kind === 'run' ? 'ci' : s.scope.kind === 'issue' ? 'issue' : 'pr';
-  return { id: `${s.id}:ended`, kind, repo: s.repo, at: now, tags: ['ended'], text: `watch ${s.id} on ${describeScope(s)} ended: ${line}` };
+  return { id: `${s.id}:ended`, kind, repo: s.repo, at: now, tags: ['ended'], text: `watch ${s.id} on ${describeScope(s, names)} ended: ${line}` };
 }
 
 // one loop (agent id, or main) read by the small model, one read at a time; asked again while one is in flight, it
@@ -216,12 +225,14 @@ async function readLoop($: $, r: Runtime, key: string): Promise<void> {
   // a subagent whose progress summary moved is news for its label, whatever it said
   const moved = labels && sub && (prev?.label ?? seat.loop.description) !== seat.loop.label;
   if (!lines.length && !moved) return;
-  const choices = choicesOf(rowsOf(queue, r.forges, r.seats, []));
+  const repos = await sessionReposNow($, r.seats);
+  const names = namesOf(repos);
+  const choices = choicesOf(rowsOf(queue, r.forges, r.seats, []), names);
   const res = await $.model
     .complete({ model: MODEL, system: SYSTEM, prompt: promptOf({ loop: seat.loop, lines, choices }), effort: 'low', maxTokens: MAX_TOKENS, timeoutMs: TIMEOUT_MS })
     .catch((e: Error) => void $.ui.log(`scout: inference refused: ${e.message}`, { to: 'debug' }));
   if (res) await update($, spendAtom, (s) => (sub ? { ...s, agents: spent(s.agents, res.usage) } : { ...s, main: spent(s.main, res.usage) }));
-  const reading = res?.isAnswered ? parseReply(res.text, choices, at.repo ?? r.seats.find((x) => x.loop.id === undefined)?.repo) : undefined;
+  const reading = res?.isAnswered ? parseReply(res.text, choices, at.repo ?? homeOf(r.seats), repos) : undefined;
   const now = await $.clock.now();
   // every read is kept with the summary it saw, so that summary is not asked about again; a call without an answer
   // keeps what was inferred before
@@ -233,7 +244,7 @@ async function readLoop($: $, r: Runtime, key: string): Promise<void> {
     const reverted = new Set((await read($, trackerAtom)).reverted);
     let made: string[] = [];
     await update($, queueAtom, (q) => {
-      const out = applyChanges(q, reading.changes, reverted, r.forges, now, { loop: key, ...(reading.on ? { on: reading.on } : {}) });
+      const out = applyChanges(q, reading.changes, reverted, r.forges, now, names, { loop: key, ...(reading.on ? { on: reading.on } : {}) });
       made = out.made;
       return out.made.length ? out.queue : q;
     }, { lasts: 'transcript' });
@@ -281,7 +292,7 @@ async function tick($: $, r: Runtime): Promise<void> {
       await pollNow($, r, repo, pinnedOf(queue, r.seats, repo));
     }
     const events = r.pending.splice(0);
-    const left = await deliver(r, events, subs, now);
+    const left = await deliver(r, events, subs, now, namesOf(await sessionReposNow($, r.seats)));
     if (left.length !== subs.length) await update($, subsAtom, (cur) => cur.filter((s) => left.some((k) => k.id === s.id) || !subs.some((o) => o.id === s.id)), { lasts: 'transcript' });
     const next = reconcile(queue, r.seats, r.forges, now);
     if (JSON.stringify(next) !== JSON.stringify(queue)) await update($, queueAtom, (cur) => (JSON.stringify(cur) === JSON.stringify(queue) ? next : reconcile(cur, r.seats, r.forges, now)), { lasts: 'transcript' });
@@ -300,7 +311,7 @@ function toolEnv($: $, r: Runtime, now: number): ToolEnv {
   return {
     now: () => now,
     gh: r.gh,
-    home: () => r.seats.find((s) => s.loop.id === undefined)?.repo,
+    home: () => homeOf(r.seats),
     queue: () => read($, queueAtom),
     setQueue: async (change) => void (await update($, queueAtom, change, { lasts: 'transcript' })),
     subscriptions: () => read($, subsAtom),
@@ -335,6 +346,7 @@ function mailbox($: $): Mailbox {
     status: async (agent) => (await $.agent.list()).find((a) => a.id === agent)?.status,
     after: (ms, fn) => $.clock.after(ms, () => void fn()),
     log: (line) => $.ui.log(line, { to: 'debug' }),
+    names: async () => namesOf(await sessionReposNow($, rt?.seats ?? [])),
   });
 }
 
@@ -442,11 +454,12 @@ export const register: Register = (on, options) => {
     };
     const rows = work(e.props.id);
     if (!rows.length) return next(e);
-    const tag = workTag(rows);
+    const names = namesOf(await sessionReposNow($, r.seats));
+    const tag = workTag(rows, names);
     const label = e.props.label.startsWith(tag) ? e.props.label : `${tag} · ${e.props.label}`;
     let depth = 0;
     for (let p = e.props.parentId; p !== undefined; p = r.seats.find((s) => s.loop.id === p)?.loop.parentId) depth++;
-    const layout = agentLayout(e.props.rowIds.map(work).filter((w) => w.length), e.props.columns ?? ROW_COLS);
+    const layout = agentLayout(e.props.rowIds.map(work).filter((w) => w.length), e.props.columns ?? ROW_COLS, names);
     const body = e.props.body ?? ansi(agentRow({ rows, status: e.props.status, startTime: e.props.startTime, tokenCount: e.props.tokenCount, now: await $.clock.now(), depth }, layout));
     return next({ ...e, props: { ...e.props, label, body } });
   });
@@ -461,7 +474,8 @@ export const register: Register = (on, options) => {
     const subs = await read($, subsAtom);
     const problems = pollProblems(r.schedule, reposOf(queue, subs.map((s) => s.repo), r.seats));
     const tab = await read($, tabAtom);
-    const input = { rows: rowsOf(queue, r.forges, r.seats, feed, await read($, guessesAtom)), feed, subs, now: await $.clock.now(), height: Math.max(8, e.props.scroll.bodyRows - 5), cols: e.props.bodyColumns, ...problems };
+    const names = namesOf(sessionRepos(queue, subs, feed, homeOf(r.seats)));
+    const input = { rows: rowsOf(queue, r.forges, r.seats, feed, await read($, guessesAtom)), feed, subs, names, now: await $.clock.now(), height: Math.max(8, e.props.scroll.bodyRows - 5), cols: e.props.bodyColumns, ...problems };
     const tracker = await read($, trackerAtom);
     const reading = [...r.inferring].map((k) => (k === MAIN ? 'main' : loopName(r.seats.find((x) => x.loop.id === k)?.loop ?? { id: k, description: k, status: '' })));
     const footer = trackerRow({ on: r.infer || r.track, reading, ...(tracker.last ? { last: tracker.last } : {}), spend: total(await read($, spendAtom)), now: input.now });

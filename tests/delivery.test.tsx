@@ -68,7 +68,7 @@ test('a settled verdict reaches the agent that waited on it, which has ended its
   await clock.advance(30_000);
   expect(out.sent.length).toBe(1);
   expect(out.sent[0]?.to).toBe('A');
-  expect(out.sent[0]?.text).toMatch(/^\[scout o\/r\]\nci settled failure: pr #101/);
+  expect(out.sent[0]?.text).toMatch(/^\[scout r\]\nci settled failure: pr #101/);
   expect(out.submitted).toEqual([]);
   const list = await $.tool.call({ tool: 'mcp__scout__watch', action: 'list' });
   expect(JSON.stringify(list)).toMatch(/no subscriptions/);
@@ -128,7 +128,7 @@ test('an agent named for an issue draws its row from it, and one named for a pr 
   await clock.advance(30_000);
   await $.ui.render(row('A'));
   await $.ui.render(row('B'));
-  expect(drawn.get('A')?.label).toBe('o/r#7 parser · reading files');
+  expect(drawn.get('A')?.label).toBe('r#7 parser · reading files');
   expect(plain(drawn.get('A')?.body)).toMatch(/^r#7 parser +running  13m   48k$/);
   expect(drawn.get('A')?.body).toContain('\x1b]8;;https://github.com/o/r/issues/7\x1b\\');
   expect(drawn.get('B')).toEqual({ label: 'reading files' });

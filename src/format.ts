@@ -2,6 +2,7 @@ import { isDone, isPassing, verdictOf } from './checks.ts';
 import { describeScope } from './scope.ts';
 import type { Check, Issue, Job, Pull, Run, ScoutEvent, Spend, Spends, Subscription } from './types.ts';
 import { conditionText, type EntryRow, entryName } from './queue.ts';
+import type { Names } from './repo.ts';
 import type { Loop } from './work.ts';
 
 export function ago(ms: number, now: number): string {
@@ -51,12 +52,12 @@ export const INFERRED = '~';
 
 // what a loop works on, as the words beside its name in the agent list: one entry with its title, several by name.
 // inferred work is marked
-export function workTag(rows: readonly EntryRow[], width = 48): string {
+export function workTag(rows: readonly EntryRow[], names: Names, width = 48): string {
   const one = rows.length === 1 ? rows[0] : undefined;
-  if (!one) return rows.map((r) => entryName(r.entry)).join(', ');
+  if (!one) return rows.map((r) => entryName(r.entry, names)).join(', ');
   const t = oneLine(one.title);
   const title = t.length > width ? `${t.slice(0, width - 1)}…` : t;
-  return `${one.inferred ? INFERRED : ''}${one.entry.issue ? `${entryName(one.entry)}${title ? ` ${title}` : ''}` : title}`;
+  return `${one.inferred ? INFERRED : ''}${one.entry.issue ? `${entryName(one.entry, names)}${title ? ` ${title}` : ''}` : title}`;
 }
 
 // the loops on an entry by name, those a model inferred marked
@@ -65,13 +66,13 @@ export const loopNames = (row: EntryRow): string[] => [...row.loops.map(loopName
 const clock = (ms: number) => new Date(ms).toISOString().slice(11, 16);
 
 // an entry in full: what it is, where it stands, and what is on it
-export function entryLine(row: EntryRow, now: number): string {
+export function entryLine(row: EntryRow, now: number, names: Names): string {
   const { entry: e, pull } = row;
-  const head = `${e.id} ${e.issue ? [entryName(e), row.title].filter(Boolean).join(' ') : row.title}`;
+  const head = `${e.id} ${e.issue ? [entryName(e, names), row.title].filter(Boolean).join(' ') : row.title}`;
   const when = e.doneAt !== undefined ? `done ${e.doneBy ?? ''} ${clock(e.doneAt)}${e.startedAt !== undefined ? ` (started ${clock(e.startedAt)})` : ''}` : e.startedAt !== undefined ? `active since ${clock(e.startedAt)}` : 'queued';
   const parts = [
     when.trim(),
-    e.when && e.doneAt === undefined ? conditionText(e.when) : '',
+    e.when && e.doneAt === undefined ? conditionText(e.when, names) : '',
     row.loops.length || row.guessed.length ? `on it: ${loopNames(row).join(', ')}` : '',
     row.branch ?? '',
     pull ? `pr #${pull.number} ${pull.state === 'open' ? (pull.draft ? 'draft' : 'ready') : pull.state}` : '',
@@ -85,11 +86,11 @@ export function entryLine(row: EntryRow, now: number): string {
 }
 
 // the queue as the session's timeline: what finished in the order it did, what is under way, then what waits
-export function queueText(rows: readonly EntryRow[], now: number): string {
+export function queueText(rows: readonly EntryRow[], now: number, names: Names): string {
   const done = rows.filter((r) => r.state === 'done').sort((a, b) => (a.entry.doneAt ?? 0) - (b.entry.doneAt ?? 0));
   const active = rows.filter((r) => r.state === 'active');
   const queued = rows.filter((r) => r.state === 'queued');
-  const block = (name: string, rs: readonly EntryRow[]) => (rs.length ? [`${name}:`, ...rs.map((r) => entryLine(r, now))] : []);
+  const block = (name: string, rs: readonly EntryRow[]) => (rs.length ? [`${name}:`, ...rs.map((r) => entryLine(r, now, names))] : []);
   const out = [...block('done', done), ...block('now', active), ...block('next', queued)];
   return out.length ? out.join('\n') : 'the queue is empty: add issues or steps with queue, or sit an agent on a feat/<n> or fix/<n> branch';
 }
@@ -112,9 +113,9 @@ export function runLine(r: Run, now: number): string {
   return `run ${r.id} ${r.workflow} on ${r.tag ? 'tag ' : ''}${r.branch} @${r.sha.slice(0, 7)} (${r.event}) ${r.state}${running ? `, ${running} job${running === 1 ? '' : 's'} running` : ''} · ${ago(Date.parse(r.updatedAt), now)} ago`;
 }
 
-export function subscriptionLine(s: Subscription, now: number): string {
+export function subscriptionLine(s: Subscription, now: number, names: Names): string {
   const until = s.until === undefined ? '' : typeof s.until === 'string' ? ` until ${s.until}` : ` until ${s.until.at}`;
-  return `${s.id} ${describeScope(s)} · ci ${s.ci}${s.tags ? ` · tags ${s.tags.join(',')}` : ''}${s.bots ? ' · bots' : ''}${s.sha ? ` · head ${s.sha.slice(0, 7)}` : ''}${until} · to ${s.agent ? `agent ${s.agent}` : 'main'} · ${ago(s.createdAt, now)} old`;
+  return `${s.id} ${describeScope(s, names)} · ci ${s.ci}${s.tags ? ` · tags ${s.tags.join(',')}` : ''}${s.bots ? ' · bots' : ''}${s.sha ? ` · head ${s.sha.slice(0, 7)}` : ''}${until} · to ${s.agent ? `agent ${s.agent}` : 'main'} · ${ago(s.createdAt, now)} old`;
 }
 
 // a spend in calls and tokens
@@ -125,6 +126,6 @@ export function spendLines(s: Spends | undefined): string[] {
   return s ? [`inference, main loop: ${spendText(s.main)}`, `inference, subagents: ${spendText(s.agents)}`] : ['inference: off'];
 }
 
-export function eventLine(e: ScoutEvent, now: number): string {
-  return `${ago(e.at, now)} ${e.repo} ${e.text}`;
+export function eventLine(e: ScoutEvent, now: number, names: Names): string {
+  return `${ago(e.at, now)} ${names(e.repo)} ${e.text}`;
 }
