@@ -1,5 +1,6 @@
 import { oneLine } from './format.ts';
 import { type Change, type EntryRow, entryName, parseIssue } from './queue.ts';
+import type { Names } from './repo.ts';
 import type { RepoName, Spend, Spends } from './types.ts';
 import type { Loop } from './work.ts';
 
@@ -45,13 +46,13 @@ export const SYSTEM = [
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 
 // the entries a model reads: every open one, and the latest done ones
-export function choicesOf(rows: readonly EntryRow[]): Choice[] {
+export function choicesOf(rows: readonly EntryRow[], names: Names): Choice[] {
   const open = rows.filter((r) => r.state !== 'done');
   const done = rows.filter((r) => r.state === 'done').sort((a, b) => (a.entry.doneAt ?? 0) - (b.entry.doneAt ?? 0)).slice(-DONE_SHOWN);
   return [...open, ...done].map((r) => ({
     id: r.entry.id,
     state: r.state === 'queued' ? 'waiting' : r.state === 'active' ? 'under way' : 'done',
-    ref: r.entry.issue ? entryName(r.entry) : 'step',
+    ref: r.entry.issue ? entryName(r.entry, names) : 'step',
     title: oneLine(r.title),
     step: !r.entry.issue && !r.entry.when,
   }));
@@ -94,8 +95,9 @@ export function promptOf(a: Ask): string {
   ].join('\n');
 }
 
-// a reply read strictly, line by line: a line that is not one of the forms, or names an entry it may not, says nothing
-export function parseReply(reply: string, choices: readonly Choice[], home: RepoName | undefined): Reading {
+// a reply read strictly, line by line: a line that is not one of the forms, or names an entry it may not, says nothing.
+// an issue by name alone is read against the known repositories
+export function parseReply(reply: string, choices: readonly Choice[], home: RepoName | undefined, known: readonly RepoName[]): Reading {
   const by = new Map(choices.map((c) => [c.id, c]));
   const out: Reading = { changes: [] };
   for (const raw of reply.split('\n')) {
@@ -111,7 +113,7 @@ export function parseReply(reply: string, choices: readonly Choice[], home: Repo
     } else if (verb === 'start' && c?.state === 'waiting') out.changes.push({ kind: 'start', id: c.id });
     else if (verb === 'done' && c && c.state !== 'done' && c.step) out.changes.push({ kind: 'done', id: c.id });
     else if (verb === 'add' && !out.changes.some((x) => x.kind === 'add')) {
-      const issue = /^[\w./-]*#\d+$/.test(rest) ? safeIssue(rest, home) : undefined;
+      const issue = /^[\w./-]*#\d+$/.test(rest) ? safeIssue(rest, home, known) : undefined;
       const t = oneLine(rest);
       if (issue) out.changes.push({ kind: 'add', issue });
       else if (!/#\d/.test(t) && t.length > 0 && t.length <= TEXT_MAX) out.changes.push({ kind: 'add', text: t });
@@ -120,9 +122,9 @@ export function parseReply(reply: string, choices: readonly Choice[], home: Repo
   return out;
 }
 
-function safeIssue(text: string, home: RepoName | undefined): { repo: RepoName; number: number } | undefined {
+function safeIssue(text: string, home: RepoName | undefined, known: readonly RepoName[]): { repo: RepoName; number: number } | undefined {
   try {
-    return parseIssue(text, home);
+    return parseIssue(text, home, known);
   } catch {
     return undefined;
   }

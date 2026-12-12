@@ -3,32 +3,34 @@ import { agentRows, applyChanges, assign, DONE_KEPT, findEntry, parseCondition, 
 import { entryLine, workTag } from '../src/format.ts';
 import { issueOfBranch as fromWork, covers, markInherited, refKeys, refsIn, sameWork, type Seat } from '../src/work.ts';
 import type { Entry, Forge, RepoName } from '../src/types.ts';
+import { namesOf, refName } from '../src/repo.ts';
 import { check, forge, issue, iso, pull, release, run, T0 } from './fixtures.ts';
 
 const main = { description: 'main', status: 'running' };
 const agent = (id: string, status = 'running') => ({ id, description: `agent ${id}`, status });
 const seat = (branch: string, loop = main, repo = 'o/r' as const): Seat => ({ cwd: `/w/${branch}`, repo, branch, loop });
 const forges = (...fs: Forge[]) => new Map(fs.map((f) => [f.repo, f]));
+const N = namesOf(['o/r']);
 const entry = (id: string, over: Partial<Entry> = {}): Entry => ({ id, source: 'queue', addedAt: T0, ...over });
 
 describe('parsing', () => {
   it('reads issues and conditions against the home repository', () => {
     expect(fromWork('fix/issue-7')).toBe(7);
-    expect(parseIssue('#12', 'o/r')).toEqual({ repo: 'o/r', number: 12 });
-    expect(parseIssue('a/b#3', 'o/r')).toEqual({ repo: 'a/b', number: 3 });
-    expect(parseIssue('release it', 'o/r')).toBeUndefined();
-    expect(() => parseIssue('12', undefined)).toThrow(/names no repository/);
-    expect(parseCondition('release v0.2.*', 'o/r')).toEqual({ kind: 'release', repo: 'o/r', glob: 'v0.2.*' });
-    expect(parseCondition('release a/b v1.*', 'o/r')).toEqual({ kind: 'release', repo: 'a/b', glob: 'v1.*' });
-    expect(parseCondition('merged #14', 'o/r')).toEqual({ kind: 'merged', repo: 'o/r', pr: 14 });
-    expect(() => parseCondition('soon', 'o/r')).toThrow();
+    expect(parseIssue('#12', 'o/r', [])).toEqual({ repo: 'o/r', number: 12 });
+    expect(parseIssue('a/b#3', 'o/r', [])).toEqual({ repo: 'a/b', number: 3 });
+    expect(parseIssue('release it', 'o/r', [])).toBeUndefined();
+    expect(() => parseIssue('12', undefined, [])).toThrow(/names no repository/);
+    expect(parseCondition('release v0.2.*', 'o/r', [])).toEqual({ kind: 'release', repo: 'o/r', glob: 'v0.2.*' });
+    expect(parseCondition('release a/b v1.*', 'o/r', [])).toEqual({ kind: 'release', repo: 'a/b', glob: 'v1.*' });
+    expect(parseCondition('merged #14', 'o/r', [])).toEqual({ kind: 'merged', repo: 'o/r', pr: 14 });
+    expect(() => parseCondition('soon', 'o/r', [])).toThrow();
   });
 });
 
 describe('attribution', () => {
   it('reads issue references from text, bare ones in the repository given', () => {
-    expect(refsIn('fix #12 then octalide/scout#3, not a/b/c#4 or x#5', 'o/r')).toEqual([{ repo: 'o/r', number: 12 }, { repo: 'octalide/scout', number: 3 }]);
-    expect(refsIn('#7', undefined)).toEqual([]);
+    expect(refsIn('fix #12 then octalide/scout#3, not a/b/c#4 or x#5', 'o/r', [])).toEqual([{ repo: 'o/r', number: 12 }, { repo: 'octalide/scout', number: 3 }]);
+    expect(refsIn('#7', undefined, [])).toEqual([]);
   });
 
   it("takes an agent's issues from its name and description over its branch, and a seat's from its branch", () => {
@@ -57,8 +59,8 @@ describe('attribution', () => {
     const [row] = rowsOf(out, forges(f), [seat('main', { ...agent('a'), name: 'o/r#2' } as never)], []);
     expect(row?.loops.map((l) => l.id)).toEqual(['a']);
     const named = seat('main', { ...agent('a'), name: 'o/r#2 o/r#3' } as never);
-    expect(workTag(agentRows(seat('main', { ...agent('a'), name: 'o/r#3' } as never), out, forges(f), []), 20)).toBe('o/r#3 a rather long title…');
-    expect(workTag(agentRows(named, out, forges(f), []))).toBe('o/r#2, o/r#3');
+    expect(workTag(agentRows(seat('main', { ...agent('a'), name: 'o/r#3' } as never), out, forges(f), []), N, 20)).toBe('r#3 a rather long title…');
+    expect(workTag(agentRows(named, out, forges(f), []), N)).toBe('r#2, r#3');
   });
 
   it('leaves out issues an agent was named for once they close', () => {
@@ -70,16 +72,16 @@ describe('attribution', () => {
     const f = forge({ issues: [issue(7), issue(8)] });
     const a = seat('main', { ...agent('a'), description: 'o/r#7 internal calling convention' } as never);
     let q = reconcile([entry('q1', { text: '8.0.2 release' }), entry('q2', { issue: { repo: 'o/r', number: 8 } })], [a], forges(f), T0);
-    expect(workTag(agentRows(a, q, forges(f), []))).toBe('o/r#7 issue 7');
+    expect(workTag(agentRows(a, q, forges(f), []), N)).toBe('r#7 issue 7');
     q = assign(q.map((e) => (e.id === 'q1' ? { ...e, startedAt: T0 } : e)), new Set(['q1']), 'a');
-    expect(workTag(agentRows(a, q, forges(f), []))).toBe('8.0.2 release');
+    expect(workTag(agentRows(a, q, forges(f), []), N)).toBe('8.0.2 release');
     const rows = rowsOf(q, forges(f), [a], []);
     expect(rows.map((r) => [r.entry.id, r.loops.map((l) => l.id)])).toEqual([['q1', ['a']], ['q2', []], ['q3', []]]);
     q = assign(q.map((e) => (e.id === 'q2' ? { ...e, startedAt: T0 } : e)), new Set(['q2']), 'a');
     expect(q.find((e) => e.id === 'q1')?.agents).toBeUndefined();
-    expect(workTag(agentRows(a, q, forges(f), []))).toBe('o/r#8 issue 8');
+    expect(workTag(agentRows(a, q, forges(f), []), N)).toBe('r#8 issue 8');
     q = q.map((e) => (e.id === 'q2' ? { ...e, doneAt: T0 } : e));
-    expect(workTag(agentRows(a, q, forges(f), []))).toBe('o/r#7 issue 7');
+    expect(workTag(agentRows(a, q, forges(f), []), N)).toBe('r#7 issue 7');
   });
 });
 
@@ -91,23 +93,23 @@ describe('inference', () => {
   it('labels an agent no other source places, and never starts or adds an entry', () => {
     const g = { a: { label: 'x', at: T0, entry: 'q1' } };
     expect(settled(workOf(loose, q, forges(f), g))).toBe(false);
-    expect(workTag(agentRows(loose, q, forges(f), [loose], g))).toBe('~8.0.2 release');
+    expect(workTag(agentRows(loose, q, forges(f), [loose], g), N)).toBe('~8.0.2 release');
     expect(reconcile(q, [loose], forges(f), T0).map(({ title: _, ...e }) => e)).toEqual(q);
     const rows = rowsOf(q, forges(f), [loose], [], g);
     expect(rows.map((r) => [r.entry.id, r.loops.map((l) => l.id), r.guessed.map((l) => l.id)])).toEqual([['q1', [], ['a']], ['q2', [], []], ['q3', [], []]]);
-    expect(entryLine(rows[0]!, T0)).toContain('on it: ~agent a');
-    expect(workTag(agentRows(loose, q, forges(f), [], { a: { label: 'x', at: T0, text: 'bisecting a flaky test' } }))).toBe('~bisecting a flaky test');
+    expect(entryLine(rows[0]!, T0, N)).toContain('on it: ~agent a');
+    expect(workTag(agentRows(loose, q, forges(f), [], { a: { label: 'x', at: T0, text: 'bisecting a flaky test' } }), N)).toBe('~bisecting a flaky test');
   });
 
   it('ranks below an assignment, a branch and a description', () => {
     const g = (id: string) => ({ [id]: { label: 'x', at: T0, entry: 'q1' } });
     const held = assign(q, new Set(['q2']), 'a');
-    expect(workTag(agentRows(loose, held, forges(f), [], g('a')))).toBe('o/r#8 issue 8');
+    expect(workTag(agentRows(loose, held, forges(f), [], g('a')), N)).toBe('r#8 issue 8');
     const branch = seat('feat/7', agent('b'));
     expect(settled(workOf(branch, q, forges(f), g('b')))).toBe(true);
-    expect(workTag(agentRows(branch, q, forges(f), [], g('b')))).toBe('o/r#7 issue 7');
+    expect(workTag(agentRows(branch, q, forges(f), [], g('b')), N)).toBe('r#7 issue 7');
     const named = seat('main', { ...agent('c'), description: 'fix #7' } as never);
-    expect(workTag(agentRows(named, q, forges(f), [], g('c')))).toBe('o/r#7 issue 7');
+    expect(workTag(agentRows(named, q, forges(f), [], g('c')), N)).toBe('r#7 issue 7');
     expect(rowsOf(q, forges(f), [named], [], g('c'))[0]?.guessed).toEqual([]);
   });
 
@@ -118,7 +120,7 @@ describe('inference', () => {
     const g = { d: { label: 'x', at: T0, entry: 'q1' } };
     expect(workOf(onHead, waiting, forges(fp), g)).toEqual({ held: [], issues: [{ repo: 'o/r', number: 8 }], steps: [] });
     expect(settled(workOf(onHead, waiting, forges(fp), g))).toBe(true);
-    expect(workTag(agentRows(onHead, waiting, forges(fp), [onHead], g))).toBe('o/r#8 issue 8');
+    expect(workTag(agentRows(onHead, waiting, forges(fp), [onHead], g), N)).toBe('r#8 issue 8');
     expect(rowsOf(waiting, forges(fp), [onHead], [], g).map((r) => [r.entry.id, r.loops.map((l) => l.id), r.guessed.map((l) => l.id)])).toEqual([['q1', [], []], ['q2', ['d'], []]]);
     expect(reconcile(waiting, [onHead], forges(fp), T0).map((e) => [e.id, stateOf(e)])).toEqual([['q1', 'queued'], ['q2', 'active']]);
   });
@@ -183,21 +185,21 @@ describe('issue 46', () => {
     const f = forge({ repo: 'b/mirl', issues: [issue(93, { title: 'str_search loss analysis' })] });
     const fs = forges(f);
     const q = [entry('q111', { issue: { repo: 'b/mirl', number: 93 }, startedAt: T0 })];
-    expect(applyChanges(q, [{ kind: 'add', text: 'str_search loss analysis issue draft for mach-bench' }], new Set(), fs, T0, { loop: 'main' }).made).toEqual([]);
-    const early = applyChanges([], [{ kind: 'add', text: 'str_search loss analysis issue draft for mach-bench' }], new Set(), fs, T0, { loop: 'main' }).queue;
+    expect(applyChanges(q, [{ kind: 'add', text: 'str_search loss analysis issue draft for mach-bench' }], new Set(), fs, T0, N, { loop: 'main' }).made).toEqual([]);
+    const early = applyChanges([], [{ kind: 'add', text: 'str_search loss analysis issue draft for mach-bench' }], new Set(), fs, T0, N, { loop: 'main' }).queue;
     expect(early.map((e) => [e.id, e.loop])).toEqual([['q1', 'main']]);
     expect(reconcile([...early, entry('q2', { issue: { repo: 'b/mirl', number: 93 } })], [], fs, T0).map((e) => e.id)).toEqual(['q2']);
   });
 
   it("finishes a step the tracker added once its loop moves on or ends, and not once a queue call took it up", () => {
     const fs = forges(forge());
-    const add = (loop: string) => applyChanges([], [{ kind: 'add', text: 'retire the memory note' }], new Set(), fs, T0, { loop }).queue;
+    const add = (loop: string) => applyChanges([], [{ kind: 'add', text: 'retire the memory note' }], new Set(), fs, T0, N, { loop }).queue;
     const step = add('main');
-    expect(applyChanges(step, [], new Set(), fs, T0 + 1, { loop: 'main', on: { text: 'retiring the memory note' } }).made).toEqual([]);
-    expect(applyChanges(step, [], new Set(), fs, T0 + 1, { loop: 'a', on: { text: 'other work' } }).made).toEqual([]);
-    const moved = applyChanges(step, [], new Set(), fs, T0 + 1, { loop: 'main', on: { text: 'cutting the release' } });
+    expect(applyChanges(step, [], new Set(), fs, T0 + 1, N, { loop: 'main', on: { text: 'retiring the memory note' } }).made).toEqual([]);
+    expect(applyChanges(step, [], new Set(), fs, T0 + 1, N, { loop: 'a', on: { text: 'other work' } }).made).toEqual([]);
+    const moved = applyChanges(step, [], new Set(), fs, T0 + 1, N, { loop: 'main', on: { text: 'cutting the release' } });
     expect([moved.made, moved.queue[0]?.doneBy]).toEqual([['done q1 retire the memory note'], 'inferred']);
-    expect(applyChanges(step, [{ kind: 'add', text: 'cut the release' }], new Set(), fs, T0 + 1, { loop: 'main' }).made).toEqual(['added q2 cut the release', 'done q1 retire the memory note']);
+    expect(applyChanges(step, [{ kind: 'add', text: 'cut the release' }], new Set(), fs, T0 + 1, N, { loop: 'main' }).made).toEqual(['added q2 cut the release', 'done q1 retire the memory note']);
     const sub = add('a');
     expect(stateOf(reconcile(sub, [seat('main', agent('a'))], fs, T0)[0]!)).toBe('active');
     expect(stateOf(reconcile(sub, [seat('main', agent('a', 'completed'))], fs, T0)[0]!)).toBe('done');
@@ -212,10 +214,10 @@ describe('issue 46', () => {
     expect(q[0]?.title).toBe('admit mach 8');
     const closed = reconcile(q, [], forges(forge({ issues: [issue(316, { title: 'admit mach 8', state: 'closed', closedAt: iso(T0) })] })), T0);
     const [row] = rowsOf(closed, forges(forge()), [], []);
-    expect([row?.state, row?.title, entryLine(row!, T0).split('\n')[0]]).toEqual(['done', 'admit mach 8', 'q92 o/r#316 admit mach 8']);
+    expect([row?.state, row?.title, entryLine(row!, T0, N).split('\n')[0]]).toEqual(['done', 'admit mach 8', 'q92 r#316 admit mach 8']);
     const [bare] = rowsOf([entry('q9', { issue: { repo: 'o/r', number: 9 } })], forges(forge()), [], []);
     expect(bare?.title).toBe('');
-    expect(entryLine(bare!, T0).split('\n')[0]).toBe('q9 o/r#9');
+    expect(entryLine(bare!, T0, N).split('\n')[0]).toBe('q9 r#9');
   });
 });
 
@@ -288,3 +290,34 @@ describe('reposOf', () => {
   });
 });
 
+
+describe('issue 48', () => {
+  const known: RepoName[] = ['octalide/scout', 'briar-systems/mach', 'someone/scout'];
+
+  it('reads back every reference it shows', () => {
+    for (const repos of [known, ['briar-systems/mach', 'octalide/scout'] as RepoName[]]) {
+      const shown = namesOf(repos);
+      for (const repo of repos) expect(parseIssue(refName(shown, repo, 7), undefined, repos)).toEqual({ repo, number: 7 });
+    }
+  });
+
+  it('reads a name alone against the known repositories, refusing one it cannot place', () => {
+    expect(parseIssue('mach#5330', 'octalide/scout', known)).toEqual({ repo: 'briar-systems/mach', number: 5330 });
+    expect(parseIssue('scout#48', 'octalide/scout', ['octalide/scout'])).toEqual({ repo: 'octalide/scout', number: 48 });
+    expect(() => parseIssue('scout#48', undefined, known)).toThrow(/could be octalide\/scout or someone\/scout/);
+    expect(() => parseIssue('mirl#1', 'octalide/scout', known)).toThrow(/knows no repository named mirl/);
+    expect(parseIssue('octalide/scout#48', undefined, [])).toEqual({ repo: 'octalide/scout', number: 48 });
+    expect(parseCondition('merged mach#14', 'octalide/scout', known)).toEqual({ kind: 'merged', repo: 'briar-systems/mach', pr: 14 });
+    expect(parseCondition('release mach v7.*', 'octalide/scout', known)).toEqual({ kind: 'release', repo: 'briar-systems/mach', glob: 'v7.*' });
+    expect(findEntry([entry('q1', { issue: { repo: 'briar-systems/mach', number: 5330 } })], 'mach#5330', 'octalide/scout')?.id).toBe('q1');
+    expect(refsIn('fix mach#5330 and mirl#1, then scout#48', 'octalide/scout', known)).toEqual([{ repo: 'briar-systems/mach', number: 5330 }]);
+    expect(refsIn('fix scout#48', 'octalide/scout', ['briar-systems/mach'])).toEqual([{ repo: 'octalide/scout', number: 48 }]);
+  });
+
+  it('shows references by name in the queue and the tracker\'s lines', () => {
+    const n = namesOf(known);
+    const [row] = rowsOf([entry('q1', { issue: { repo: 'briar-systems/mach', number: 5330 }, when: undefined })], new Map(), [], []);
+    expect(entryLine(row!, T0, n).split('\n')[0]).toBe('q1 mach#5330');
+    expect(applyChanges([entry('q1', { issue: { repo: 'octalide/scout', number: 48 } })], [{ kind: 'start', id: 'q1' }], new Set(), new Map(), T0, n).made).toEqual(['started q1 octalide/scout#48']);
+  });
+});

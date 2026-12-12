@@ -34,8 +34,8 @@ describe('queue', () => {
 
   it('lays out issues and steps in order, refusing closed and repeated issues', async () => {
     const { e, state } = env(forge({ issues: [issue(1), issue(2, { state: 'closed', closedAt: iso(T0) }), issue(3)] }));
-    expect(await q({ action: 'add', items: ['1', '#2', 'o/r#3', 'release scout 0.2.0'] }, e)).toBe('added q1 o/r#1, q2 o/r#3, q3 release scout 0.2.0\no/r#2 is closed');
-    expect(await q({ action: 'add', items: ['1'] }, e)).toBe('added nothing\no/r#1 is already q1');
+    expect(await q({ action: 'add', items: ['1', '#2', 'o/r#3', 'release scout 0.2.0'] }, e)).toBe('added q1 r#1, q2 r#3, q3 release scout 0.2.0\nr#2 is closed');
+    expect(await q({ action: 'add', items: ['1'] }, e)).toBe('added nothing\nr#1 is already q1');
     expect(await q({ action: 'add', items: ['bump the pin'], when: 'merged #14', at: 'before q2', note: 'after review' }, e)).toBe('added q4 bump the pin');
     expect(state.queue.map((x) => x.id)).toEqual(['q1', 'q4', 'q2', 'q3']);
     expect(state.queue[1]).toMatchObject({ text: 'bump the pin', when: { kind: 'merged', repo: 'o/r', pr: 14 }, note: 'after review' });
@@ -51,7 +51,7 @@ describe('queue', () => {
     expect(state.queue.map((x) => [x.id, x.startedAt !== undefined, x.doneBy])).toEqual([['q3', true, 'marked'], ['q1', true, undefined], ['q2', false, undefined]]);
     const text = await tool('view').run(e, { what: 'queue' }, undefined);
     expect(text.split('\n').filter((l) => /^(done|now|next):$/.test(l))).toEqual(['done:', 'now:', 'next:']);
-    expect(await tool('view').run(e, { what: 'next' }, undefined)).toMatch(/^q2 o\/r#3 issue 3\n  queued/);
+    expect(await tool('view').run(e, { what: 'next' }, undefined)).toMatch(/^q2 r#3 issue 3\n  queued/);
     await q({ action: 'undo', items: ['q1'] }, e);
     expect(state.queue[1]?.startedAt).toBeUndefined();
     expect(await q({ action: 'clear' }, e)).toBe('cleared 1 done entry');
@@ -65,7 +65,7 @@ describe('queue', () => {
     await q({ action: 'add', items: ['1', '3', 'release'] }, e);
     await q({ action: 'start', items: ['q1'] }, e);
     expect(state.queue[0]?.agents).toBeUndefined();
-    expect(await tool('queue').run(e, { action: 'start', items: ['q2'] }, 'a9')).toBe('started q2 o/r#3 for agent a9');
+    expect(await tool('queue').run(e, { action: 'start', items: ['q2'] }, 'a9')).toBe('started q2 r#3 for agent a9');
     expect(await q({ action: 'start', items: ['q3'], agent: 'integrator' }, e)).toBe('started q3 release for agent a1');
     await q({ action: 'start', items: ['q1'], agent: 'a1' }, e);
     expect(state.queue.map((x) => x.agents)).toEqual([['a1'], ['a9'], undefined]);
@@ -97,7 +97,7 @@ describe('watch', () => {
     const { e, state } = env(forge({ pulls: [pull(101, { checks: [check('test', 'running')] })] }));
     expect(await tool('watch').run(e, { action: 'subscribe', scope: 'pr 101', until: 'settled', sha: 'aaaaaaa' }, 'A')).toMatch(/^subscribed w1:/);
     expect(state.subs[0]).toMatchObject({ scope: { kind: 'pr', number: 101 }, until: 'settled', sha: 'aaaaaaa', agent: 'A' });
-    expect(await tool('watch').run(e, { action: 'list' }, undefined)).toMatch(/w1 o\/r pr #101 .* to agent A/);
+    expect(await tool('watch').run(e, { action: 'list' }, undefined)).toMatch(/w1 r pr #101 .* to agent A/);
     expect(await tool('watch').run(e, { action: 'unsubscribe', id: 'w1' }, undefined)).toBe('unsubscribed w1');
     expect(state.subs).toEqual([]);
   });
@@ -111,5 +111,17 @@ describe('watch', () => {
   it('refuses a scope it does not know', async () => {
     const { e } = env(forge());
     await expect(tool('watch').run(e, { action: 'subscribe', scope: 'fleet' }, undefined)).rejects.toThrow(/unknown scope/);
+  });
+});
+
+describe('issue 48', () => {
+  it('takes back a reference as it showed it, and keeps the owner where a name is shared', async () => {
+    const { e, state } = env(forge({ issues: [issue(3), issue(4)] }));
+    const q = (input: Record<string, unknown>) => tool('queue').run(e, input, undefined);
+    expect(await q({ action: 'add', items: ['r#3'] })).toBe('added q1 r#3');
+    expect(await q({ action: 'start', items: ['r#3'] })).toBe('started q1 r#3');
+    state.queue.push({ id: 'q2', issue: { repo: 'x/r', number: 4 }, source: 'queue', addedAt: T0 });
+    expect(await tool('view').run(e, { what: 'queue' }, undefined)).toMatch(/^now:\nq1 o\/r#3 /);
+    await expect(q({ action: 'add', items: ['r#4'] })).rejects.toThrow(/could be o\/r or x\/r/);
   });
 });

@@ -1,6 +1,6 @@
 import { isDone, isPassing, verdictOf } from './checks.ts';
-import { isRepoName } from './repo.ts';
-import type { Check, Condition, Entry, Forge, Guess, Issue, Job, Pull, RepoName, ScoutEvent, Verdict } from './types.ts';
+import { isRepoName, type Names, refName, reposNamed } from './repo.ts';
+import type { Check, Condition, Entry, Forge, Guess, Issue, Job, Pull, RepoName, ScoutEvent, Subscription, Verdict } from './types.ts';
 import { globMatch } from './watch.ts';
 import { branchIssue, isLive, issueOfBranch, type Loop, loopKey, MAIN, namedRefs, pullFor, refKeys, covers, sameWork, type Seat } from './work.ts';
 
@@ -13,24 +13,51 @@ export function stateOf(e: Entry): EntryState {
   return e.doneAt !== undefined ? 'done' : e.startedAt !== undefined ? 'active' : 'queued';
 }
 
-export const entryName = (e: Entry): string => (e.issue ? `${e.issue.repo}#${e.issue.number}` : (e.text ?? e.id));
+export const entryName = (e: Entry, names: Names): string => (e.issue ? refName(names, e.issue.repo, e.issue.number) : (e.text ?? e.id));
 
-// an issue as a call spells it: owner/repo#12, #12 or 12, the last two in the home repository
-export function parseIssue(text: string, home: RepoName | undefined): { repo: RepoName; number: number } | undefined {
-  const m = /^(?:([\w.-]+\/[\w.-]+))?#?(\d+)$/.exec(text.trim());
+// every repository the session shows: its queue's, its subscriptions', its events' and its checkout's. one view names
+// them all, and a reference by name alone is read against them
+export function sessionRepos(queue: readonly Entry[], subs: readonly Subscription[], feed: readonly ScoutEvent[], home: RepoName | undefined): RepoName[] {
+  const out = new Set<RepoName>(home ? [home] : []);
+  for (const e of queue) {
+    if (e.issue) out.add(e.issue.repo);
+    if (e.when) out.add(e.when.repo);
+  }
+  for (const s of subs) out.add(s.repo);
+  for (const e of feed) out.add(e.repo);
+  return [...out];
+}
+
+// the repositories a queue's entries and conditions are in, those a seat's words may name by name alone
+const queueRepos = (queue: readonly Entry[]): RepoName[] => queue.flatMap((e) => [...(e.issue ? [e.issue.repo] : []), ...(e.when ? [e.when.repo] : [])]);
+
+// the repository a name means: owner/name as written, else the one repository known by that name
+export function resolveRepo(name: string, known: readonly RepoName[]): RepoName {
+  const found = reposNamed(name, known);
+  if (found.length === 1) return found[0]!;
+  throw new Error(found.length ? `${name} could be ${found.join(' or ')}: write owner/name` : `this session knows no repository named ${name}: write owner/name`);
+}
+
+// an issue as a call spells it: owner/repo#12, repo#12 for a repository the session knows by that name, or #12 or 12 in
+// the home repository
+export function parseIssue(text: string, home: RepoName | undefined, known: readonly RepoName[]): { repo: RepoName; number: number } | undefined {
+  const m = /^(?:([\w.-]+(?:\/[\w.-]+)?)?#)?(\d+)$/.exec(text.trim());
   if (!m) return undefined;
-  const repo = (m[1] ?? home) as RepoName | undefined;
-  if (!repo || !isRepoName(repo)) throw new Error(`${text} names no repository: write owner/repo#${m[2]}`);
-  return { repo, number: Number(m[2]) };
+  const n = m[2]!;
+  if (m[1] === undefined) {
+    if (!home || !isRepoName(home)) throw new Error(`${text} names no repository: write owner/repo#${n}`);
+    return { repo: home, number: Number(n) };
+  }
+  return { repo: resolveRepo(m[1], home ? [home, ...known] : known), number: Number(n) };
 }
 
 // a step's condition as a call spells it: release [owner/repo] <tag glob>, or merged [owner/repo]#<pr>
-export function parseCondition(text: string, home: RepoName | undefined): Condition {
+export function parseCondition(text: string, home: RepoName | undefined, known: readonly RepoName[]): Condition {
   const [kind = '', ...rest] = text.trim().split(/\s+/);
   const need = (repo: string | undefined): RepoName => {
-    const r = repo ?? home;
-    if (!r || !isRepoName(r)) throw new Error(`condition ${text} names no repository`);
-    return r;
+    if (repo !== undefined) return resolveRepo(repo, home ? [home, ...known] : known);
+    if (!home || !isRepoName(home)) throw new Error(`condition ${text} names no repository`);
+    return home;
   };
   if (kind === 'release') {
     const [a, b] = rest;
@@ -38,22 +65,22 @@ export function parseCondition(text: string, home: RepoName | undefined): Condit
     return b ? { kind, repo: need(a), glob: b } : { kind, repo: need(undefined), glob: a };
   }
   if (kind === 'merged') {
-    const ref = parseIssue(rest.join(''), home);
+    const ref = parseIssue(rest.join(''), home, known);
     if (!ref) throw new Error('merged takes a pr: merged #14 or merged owner/repo#14');
     return { kind, repo: ref.repo, pr: ref.number };
   }
   throw new Error('a condition is release [owner/repo] <tag glob> or merged [owner/repo]#<pr>');
 }
 
-export function conditionText(c: Condition): string {
-  return c.kind === 'release' ? `on release ${c.repo} ${c.glob}` : `on merge of ${c.repo}#${c.pr}`;
+export function conditionText(c: Condition, names: Names): string {
+  return c.kind === 'release' ? `on release ${names(c.repo)} ${c.glob}` : `on merge of ${refName(names, c.repo, c.pr)}`;
 }
 
-// the entry a call names: its id, or the issue it is about
+// the entry a call names: its id, or the issue it is about, a name alone read against the queue's repositories
 export function findEntry(queue: readonly Entry[], ref: string, home: RepoName | undefined): Entry | undefined {
   const byId = queue.find((e) => e.id === ref.trim());
   if (byId) return byId;
-  const issue = /^[\w./-]*#?\d+$/.test(ref.trim()) ? parseIssue(ref, home) : undefined;
+  const issue = /^[\w./-]*#?\d+$/.test(ref.trim()) ? parseIssue(ref, home, queue.flatMap((e) => (e.issue ? [e.issue.repo] : []))) : undefined;
   return issue ? queue.find((e) => e.issue?.repo === issue.repo && e.issue.number === issue.number) : undefined;
 }
 
@@ -152,7 +179,7 @@ function namedWork(s: Seat, queue: readonly Entry[], forges: ReadonlyMap<RepoNam
   const steps = open.filter((e) => !e.issue && e.text !== undefined && ([...refKeys(e.text, s.repo)].some((k) => keys.has(k)) || covers(said, e.text)));
   const covered = new Set(steps.flatMap((e) => [...refKeys(e.text ?? '', s.repo)]));
   const isOpen = openIssue(forges);
-  const issues = namedRefs(s).filter((r) => isOpen(r) && (open.some((e) => e.issue?.repo === r.repo && e.issue.number === r.number) || !covered.has(`${r.repo.split('/')[1]!.toLowerCase()}#${r.number}`)));
+  const issues = namedRefs(s, queueRepos(queue)).filter((r) => isOpen(r) && (open.some((e) => e.issue?.repo === r.repo && e.issue.number === r.number) || !covered.has(`${r.repo.split('/')[1]!.toLowerCase()}#${r.number}`)));
   return { issues, steps };
 }
 
@@ -205,13 +232,13 @@ export type ReadFrom = { loop: string; on?: { entry: string } | { text: string }
 // the queue with the tracker's changes made, each only where it still fits the entry as it stands now and a loop has not
 // undone it before, and a line for each made. a step added is the reading loop's, and a step that loop added before ends
 // once a reading shows it moved on: on another entry or other work, or adding a new step
-export function applyChanges(queue: readonly Entry[], changes: readonly Change[], reverted: ReadonlySet<string>, forges: ReadonlyMap<RepoName, Forge>, now: number, from?: ReadFrom): { queue: Entry[]; made: string[] } {
+export function applyChanges(queue: readonly Entry[], changes: readonly Change[], reverted: ReadonlySet<string>, forges: ReadonlyMap<RepoName, Forge>, now: number, names: Names, from?: ReadFrom): { queue: Entry[]; made: string[] } {
   let out = [...queue];
   const made: string[] = [];
   const added = new Set<string>();
   const finish = (e: Entry) => {
     out = out.map((x) => (x === e ? { ...x, startedAt: x.startedAt ?? now, doneAt: now, doneBy: 'inferred' as const, inferred: true as const } : x));
-    made.push(`done ${e.id} ${entryName(e)}`);
+    made.push(`done ${e.id} ${entryName(e, names)}`);
   };
   for (const c of changes) {
     if (reverted.has(changeKey(c))) continue;
@@ -221,7 +248,7 @@ export function applyChanges(queue: readonly Entry[], changes: readonly Change[]
         if (issueIn(forges, i)?.state !== 'open' || out.some((e) => e.issue?.repo === i.repo && e.issue.number === i.number && stateOf(e) !== 'done')) continue;
         const e: Entry = { id: nextId(out), issue: i, source: 'model', inferred: true, addedAt: now, startedAt: now };
         out = [...out, e];
-        made.push(`added ${e.id} ${entryName(e)}`);
+        made.push(`added ${e.id} ${entryName(e, names)}`);
       } else {
         const t = c.text.toLowerCase();
         // no step for work an entry, open or done, already names
@@ -237,7 +264,7 @@ export function applyChanges(queue: readonly Entry[], changes: readonly Change[]
     if (!e) continue;
     if (c.kind === 'start' && stateOf(e) === 'queued') {
       out = out.map((x) => (x === e ? { ...x, startedAt: now, inferred: true as const } : x));
-      made.push(`started ${e.id} ${entryName(e)}`);
+      made.push(`started ${e.id} ${entryName(e, names)}`);
     } else if (c.kind === 'done' && stateOf(e) !== 'done' && !e.issue && !e.when) finish(e);
   }
   if (from) {
@@ -383,10 +410,11 @@ export function reposOf(queue: readonly Entry[], subscribed: readonly RepoName[]
     if (e.when) out.add(e.when.repo);
   }
   for (const r of subscribed) out.add(r);
+  const known = queueRepos(queue);
   for (const s of seats) {
     if (!isLive(s.loop)) continue;
     if (s.repo) out.add(s.repo);
-    for (const r of namedRefs(s)) out.add(r.repo);
+    for (const r of namedRefs(s, known)) out.add(r.repo);
   }
   return [...out].sort();
 }
@@ -395,6 +423,6 @@ export function reposOf(queue: readonly Entry[], subscribed: readonly RepoName[]
 // issue, and those live agents are named for, so a name resolves to an issue or to nothing
 export function pinnedOf(queue: readonly Entry[], seats: readonly Seat[], repo: RepoName): number[] {
   const out = new Set(queue.filter((e) => stateOf(e) !== 'done' && e.issue?.repo === repo).map((e) => e.issue!.number));
-  for (const s of seats) if (isLive(s.loop)) for (const r of namedRefs(s)) if (r.repo === repo) out.add(r.number);
+  for (const s of seats) if (isLive(s.loop)) for (const r of namedRefs(s, queueRepos(queue))) if (r.repo === repo) out.add(r.number);
   return [...out].sort((a, b) => a - b);
 }

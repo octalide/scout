@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.2
+
+- Every reference scout shows (queue entries, agent rows, the pane, `view` and `queue` output, delivered events and their headers) names the repository alone, `mach#5316`. The owner stays only where two repositories the session shows share a name, which replaces the pane's old rule of showing every owner once two owners appeared.
+- A row cuts its title before its reference, down to no title at all, and never cuts a reference. The pane's issue column and an agent row's reference column hold their longest reference whole, and an agent row listing several entries cuts between whole references and counts the rest.
+- Every call takes a reference back in any spelling: `owner/repo#12`, `repo#12` for a repository the session knows by that name, `#12` or `12`. A name two known repositories share, or one the session does not know, is refused with a request for `owner/repo#12`. A subagent's description names issues as `repo#12` too (#48).
+
 ## 0.6.1
 
 - Each loop is placed by its strongest source alone: what it was given, then its description, then its own branch. A subagent sitting in its parent's or the session's directory no longer takes that branch's issue, so a main loop on a lane's branch stops gathering every subagent under that lane's entry.
