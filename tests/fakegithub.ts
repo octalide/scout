@@ -8,7 +8,7 @@ export type Gql = { number: number; title: string; checks?: { name: string; stat
 // a fake api.github.com over one repository: issue and pr lists, runs and releases, each with an etag that moves
 // whenever its body does
 export function fakeGitHub() {
-  const world = { issues: [] as Gql[], pulls: [] as Gql[], runs: [] as unknown[], releases: [] as unknown[], snapshots: 0, requests: 0 };
+  const world = { moved: {} as Record<number, string>, probes: 0, issues: [] as Gql[], pulls: [] as Gql[], runs: [] as unknown[], releases: [] as unknown[], snapshots: 0, requests: 0 };
   const author = { login: 'alice', __typename: 'User' };
   const body = (path: string): unknown => {
     if (path.includes('/issues?')) return [...world.issues, ...world.pulls].slice(0, 1);
@@ -21,6 +21,12 @@ export function fakeGitHub() {
     const path = url.replace('https://api.github.com/', '');
     const query = path === 'graphql' ? ((JSON.parse(init.body ?? '{}') as { query?: string }).query ?? '') : '';
     const asked = [...query.matchAll(/i(\d+):issue\(/g)].map((m) => Number(m[1]));
+    const one = /^repos\/o\/r\/issues\/(\d+)$/.exec(path);
+    if (one) {
+      world.probes++;
+      const to = world.moved[Number(one[1])];
+      return to ? { status: 301, headers: { location: to }, text: '' } : { status: 404, headers: {}, text: '{"message":"Not Found"}' };
+    }
     if (asked.length && query.includes('closedByPullRequestsReferences')) {
       const repository = Object.fromEntries(asked.map((n) => [`i${n}`, world.issues.some((x) => x.number === n) ? { closedByPullRequestsReferences: { nodes: [] } } : null]));
       return { status: 200, headers: {} as Record<string, string>, text: JSON.stringify({ data: { repository } }) };

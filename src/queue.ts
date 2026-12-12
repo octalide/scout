@@ -118,6 +118,14 @@ export function trim(queue: readonly Entry[]): Entry[] {
 
 const issueIn = (forges: ReadonlyMap<RepoName, Forge>, i: { repo: RepoName; number: number }): Issue | undefined => forges.get(i.repo)?.issues.find((x) => x.number === i.number);
 
+// the labels that hold an issue back from inference: the tracker never starts or adds one that carries them
+export const HELD_LABELS: readonly string[] = ['parked', 'blocked'];
+
+// the label holding an issue back, as the forge last read it
+export function heldLabel(issue: Issue | undefined): string | undefined {
+  return issue?.labels.map((l) => l.toLowerCase()).find((l) => HELD_LABELS.includes(l));
+}
+
 // whether the forge knows a reference as an open issue, so a pr number, a stray one or a finished one in an agent's
 // name adds nothing
 export const openIssue = (forges: ReadonlyMap<RepoName, Forge>) => (i: { repo: RepoName; number: number }): boolean => issueIn(forges, i)?.state === 'open';
@@ -148,9 +156,9 @@ export type Guesses = Readonly<Record<string, Guess>>;
 // what a seat works on, from the strongest word to the weakest, each source alone: the entries its agent was given, else
 // what its agent's name or description names (the open issues, and the open steps whose text names one of the same
 // references or the same work in its words), else the issue its own branch names and the open entries whose pr head it
-// sits on, else what a model inferred. a subagent that sits where its parent does has no branch of its own. an assignment
-// is optional and, once made, outranks what the agent was named for. an inference is advisory: it labels and never
-// starts, and any other source replaces it
+// sits on, else what a model inferred. an issue github moved counts where it went. a subagent that sits where its
+// parent does has no branch of its own. an assignment is optional and, once made, outranks what the agent was named
+// for. an inference is advisory: it labels and never starts, and any other source replaces it
 export type Work = { held: Entry[]; issues: Ref[]; steps: Entry[]; guess?: { entry: Entry } | { text: string } };
 
 export function workOf(s: Seat, queue: readonly Entry[], forges: ReadonlyMap<RepoName, Forge>, guesses: Guesses = {}): Work {
@@ -160,7 +168,7 @@ export function workOf(s: Seat, queue: readonly Entry[], forges: ReadonlyMap<Rep
   if (named.issues.length || named.steps.length) return { held, ...named };
   const issues: Ref[] = [];
   const b = branchIssue(s);
-  if (b) issues.push(b);
+  if (b) issues.push(movedTo(forges, b) ?? b);
   for (const r of onHead(s, queue, forges)) if (!issues.some((x) => x.repo === r.repo && x.number === r.number)) issues.push(r);
   const g = issues.length ? undefined : guesses[loopKey(s.loop)];
   // an inferred entry counts while it is open
@@ -179,7 +187,7 @@ function namedWork(s: Seat, queue: readonly Entry[], forges: ReadonlyMap<RepoNam
   const steps = open.filter((e) => !e.issue && e.text !== undefined && ([...refKeys(e.text, s.repo)].some((k) => keys.has(k)) || covers(said, e.text)));
   const covered = new Set(steps.flatMap((e) => [...refKeys(e.text ?? '', s.repo)]));
   const isOpen = openIssue(forges);
-  const issues = namedRefs(s, queueRepos(queue)).filter((r) => isOpen(r) && (open.some((e) => e.issue?.repo === r.repo && e.issue.number === r.number) || !covered.has(`${r.repo.split('/')[1]!.toLowerCase()}#${r.number}`)));
+  const issues = namedRefs(s, queueRepos(queue)).map((r) => movedTo(forges, r) ?? r).filter((r) => isOpen(r) && (open.some((e) => e.issue?.repo === r.repo && e.issue.number === r.number) || !covered.has(`${r.repo.split('/')[1]!.toLowerCase()}#${r.number}`)));
   return { issues, steps };
 }
 
@@ -226,11 +234,13 @@ export const titleOf = (e: Entry, forges: ReadonlyMap<RepoName, Forge>): string 
 // a step the tracker added and still holds: no queue call has taken it up
 const trackedStep = (e: Entry): boolean => e.source === 'model' && e.inferred === true && !e.issue && !e.when && stateOf(e) !== 'done';
 
-// the loop a reading came from and what it read the loop as on, for the steps that loop added
-export type ReadFrom = { loop: string; on?: { entry: string } | { text: string } };
+// the loop a reading came from and what it read the loop as on, for the steps that loop added. works: whether the
+// window read showed work, not only bookkeeping (filing, retitling, labelling, commenting, queue calls)
+export type ReadFrom = { loop: string; on?: { entry: string } | { text: string }; works?: boolean };
 
 // the queue with the tracker's changes made, each only where it still fits the entry as it stands now and a loop has not
-// undone it before, and a line for each made. a step added is the reading loop's, and a step that loop added before ends
+// undone it before, and a line for each made. nothing starts or is added from a window of bookkeeping alone, and an
+// issue labelled parked or blocked is never started or added. a step added is the reading loop's, and a step that loop added before ends
 // once a reading shows it moved on: on another entry or other work, or adding a new step
 export function applyChanges(queue: readonly Entry[], changes: readonly Change[], reverted: ReadonlySet<string>, forges: ReadonlyMap<RepoName, Forge>, now: number, names: Names, from?: ReadFrom): { queue: Entry[]; made: string[] } {
   let out = [...queue];
@@ -240,12 +250,14 @@ export function applyChanges(queue: readonly Entry[], changes: readonly Change[]
     out = out.map((x) => (x === e ? { ...x, startedAt: x.startedAt ?? now, doneAt: now, doneBy: 'inferred' as const, inferred: true as const } : x));
     made.push(`done ${e.id} ${entryName(e, names)}`);
   };
+  const works = from?.works !== false;
   for (const c of changes) {
-    if (reverted.has(changeKey(c))) continue;
+    if (reverted.has(changeKey(c)) || (c.kind !== 'done' && !works)) continue;
     if (c.kind === 'add') {
       if ('issue' in c) {
         const i = c.issue;
-        if (issueIn(forges, i)?.state !== 'open' || out.some((e) => e.issue?.repo === i.repo && e.issue.number === i.number && stateOf(e) !== 'done')) continue;
+        const read = issueIn(forges, i);
+        if (read?.state !== 'open' || heldLabel(read) !== undefined || out.some((e) => e.issue?.repo === i.repo && e.issue.number === i.number && stateOf(e) !== 'done')) continue;
         const e: Entry = { id: nextId(out), issue: i, source: 'model', inferred: true, addedAt: now, startedAt: now };
         out = [...out, e];
         made.push(`added ${e.id} ${entryName(e, names)}`);
@@ -262,7 +274,7 @@ export function applyChanges(queue: readonly Entry[], changes: readonly Change[]
     }
     const e = out.find((x) => x.id === c.id);
     if (!e) continue;
-    if (c.kind === 'start' && stateOf(e) === 'queued') {
+    if (c.kind === 'start' && stateOf(e) === 'queued' && heldLabel(e.issue ? issueIn(forges, e.issue) : undefined) === undefined) {
       out = out.map((x) => (x === e ? { ...x, startedAt: now, inferred: true as const } : x));
       made.push(`started ${e.id} ${entryName(e, names)}`);
     } else if (c.kind === 'done' && stateOf(e) !== 'done' && !e.issue && !e.when) finish(e);
@@ -302,7 +314,7 @@ function finished(e: Entry, forges: ReadonlyMap<RepoName, Forge>): Pick<Entry, '
 // once another entry names the same work: the queue now holds that work as the loops or the queue call put it
 export function reconcile(queue: readonly Entry[], seats: readonly Seat[], forges: ReadonlyMap<RepoName, Forge>, now: number): Entry[] {
   const live = new Set(seats.filter((s) => isLive(s.loop)).map((s) => loopKey(s.loop)));
-  let out = queue.map((e) => {
+  let out = rekeyed(queue, forges).map((e) => {
     if (stateOf(e) === 'done') return e;
     const t = e.issue ? issueIn(forges, e.issue)?.title : undefined;
     const titled = t !== undefined && t !== e.title ? { ...e, title: t } : e;
@@ -326,6 +338,29 @@ export function reconcile(queue: readonly Entry[], seats: readonly Seat[], forge
     }
   }
   return trim(out);
+}
+
+// where github moved an issue, following a transfer of a transfer
+function movedTo(forges: ReadonlyMap<RepoName, Forge>, i: Ref): Ref | undefined {
+  let at: Ref | undefined;
+  for (let hop = 0, cur = i; hop < 5; hop++) {
+    const to = forges.get(cur.repo)?.moved?.[cur.number];
+    if (!to) break;
+    at = cur = to;
+  }
+  return at;
+}
+
+// the queue with each entry whose issue was transferred keyed by its new reference, its id, state, title and the rest
+// kept. one whose new reference another entry already holds goes, that entry holding the work
+function rekeyed(queue: readonly Entry[], forges: ReadonlyMap<RepoName, Forge>): Entry[] {
+  const out: Entry[] = [];
+  for (const e of queue) {
+    const to = e.issue ? movedTo(forges, e.issue) : undefined;
+    if (!to) out.push(e);
+    else if (!queue.some((o) => o.issue?.repo === to.repo && o.issue.number === to.number)) out.push({ ...e, issue: to });
+  }
+  return out;
 }
 
 // one entry joined with the forge, the loops on it and its latest event

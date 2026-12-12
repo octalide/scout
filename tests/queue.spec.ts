@@ -321,3 +321,64 @@ describe('issue 48', () => {
     expect(applyChanges([entry('q1', { issue: { repo: 'octalide/scout', number: 48 } })], [{ kind: 'start', id: 'q1' }], new Set(), new Map(), T0, n).made).toEqual(['started q1 octalide/scout#48']);
   });
 });
+
+describe('issue 50', () => {
+  const site = 'briar-systems/mach-site' as const;
+  const std = 'briar-systems/mach-std' as const;
+  const math = 'briar-systems/mach-math' as const;
+  const n = namesOf([site, std, math]);
+
+  it('never lets inference start or add an issue labelled parked or blocked', () => {
+    const f = forge({ repo: site, issues: [issue(169, { labels: ['blocked'] }), issue(170, { labels: ['Parked'] }), issue(171, { labels: ['patch'] })] });
+    const q = [entry('q129', { issue: { repo: site, number: 169 } }), entry('q130', { issue: { repo: site, number: 171 } })];
+    const out = applyChanges(q, [{ kind: 'start', id: 'q129' }, { kind: 'start', id: 'q130' }, { kind: 'add', issue: { repo: site, number: 170 } }], new Set(), forges(f), T0, n, { loop: 'main', works: true });
+    expect(out.made).toEqual(['started q130 mach-site#171']);
+    expect(applyChanges(q, [{ kind: 'add', issue: { repo: site, number: 172 } }], new Set(), forges(forge({ repo: site, issues: [issue(172, { labels: ['blocked'] })] })), T0, n).made).toEqual([]);
+  });
+
+  it('starts and adds nothing from a reading whose tool calls were all bookkeeping, and still finishes steps', () => {
+    const f = forge({ repo: site, issues: [issue(171), issue(173)] });
+    const q = [entry('q130', { issue: { repo: site, number: 171 } }), entry('q131', { text: 'mach-bench binaries wipe', startedAt: T0 })];
+    const changes = [{ kind: 'start', id: 'q130' }, { kind: 'add', issue: { repo: site, number: 173 } }, { kind: 'add', text: 'retitle the bench issue' }, { kind: 'done', id: 'q131' }] as const;
+    expect(applyChanges(q, changes, new Set(), forges(f), T0, n, { loop: 'main', works: false }).made).toEqual(['done q131 mach-bench binaries wipe']);
+    expect(applyChanges(q, changes, new Set(), forges(f), T0, n, { loop: 'main', works: true }).made).toEqual(['started q130 mach-site#171', 'added q132 mach-site#173', 'added q133 retitle the bench issue', 'done q131 mach-bench binaries wipe']);
+  });
+
+  it('re-keys an entry whose issue was transferred, keeping its state and title, and lets the new issue finish it', () => {
+    const moved = forge({ repo: std, moved: { 1231: { repo: math, number: 17 } } });
+    const q = [entry('q132', { issue: { repo: std, number: 1231 }, title: 'ln, exp and pow', startedAt: T0, agents: ['a'], note: 'lane' })];
+    const once = reconcile(q, [], forges(moved), T0 + 1);
+    expect(once).toEqual([entry('q132', { issue: { repo: math, number: 17 }, title: 'ln, exp and pow', startedAt: T0, agents: ['a'], note: 'lane' })]);
+    expect(reconcile(once, [], forges(moved), T0 + 2)).toEqual(once);
+    expect(reposOf(once, [], [])).toEqual([math]);
+    expect(pinnedOf(once, [], math)).toEqual([17]);
+    const closed = forge({ repo: math, issues: [issue(17, { title: 'ln, exp, log2 and pow', state: 'closed', closedAt: iso(T0 + 5) })] });
+    expect(reconcile(once, [], forges(moved, closed), T0 + 9)[0]).toMatchObject({ id: 'q132', issue: { repo: math, number: 17 }, doneBy: 'closed', doneAt: T0 + 5, startedAt: T0 });
+  });
+
+  it('drops a transferred entry when the queue already holds its new reference', () => {
+    const moved = forge({ repo: std, moved: { 1231: { repo: math, number: 17 } } });
+    const q = [entry('q132', { issue: { repo: std, number: 1231 }, startedAt: T0 }), entry('q140', { issue: { repo: math, number: 17 } })];
+    expect(reconcile(q, [], forges(moved), T0 + 1).map((e) => e.id)).toEqual(['q140']);
+  });
+});
+
+describe('issue 50, a loop on the old reference', () => {
+  it('places a loop on a transferred issue at its new reference instead of adding the old one back', () => {
+    const moved = forge({ repo: 'o/r', moved: { 12: { repo: 'x/m', number: 3 } } });
+    const q = [entry('q1', { issue: { repo: 'o/r', number: 12 }, startedAt: T0 })];
+    const out = reconcile(q, [seat('fix/12')], forges(moved), T0 + 1);
+    expect(out).toEqual([entry('q1', { issue: { repo: 'x/m', number: 3 }, startedAt: T0 })]);
+  });
+});
+
+describe('issue 50, loops follow the move', () => {
+  it('shows a loop named for or on the branch of a transferred issue on the re-keyed entry', () => {
+    const moved = forge({ repo: 'o/r', moved: { 12: { repo: 'x/m', number: 3 } } });
+    const target = forge({ repo: 'x/m', issues: [issue(3)] });
+    const q = reconcile([entry('q1', { issue: { repo: 'o/r', number: 12 }, startedAt: T0 })], [], forges(moved, target), T0);
+    const named = { cwd: '/w/other', repo: 'o/r' as const, loop: { id: 'a', description: 'o/r#12 parser', status: 'running' } };
+    const rows = rowsOf(q, forges(moved, target), [seat('fix/12'), named], []);
+    expect(rows[0]!.loops.map((l) => l.id ?? 'main')).toEqual(['main', 'a']);
+  });
+});

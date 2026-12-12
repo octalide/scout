@@ -34,6 +34,20 @@ describe('RepoPoller', () => {
   });
 });
 
+describe('issue 50', () => {
+  it('follows a transferred pinned issue to its new reference, and probes a gone one once', async () => {
+    const { world, http } = fakeGitHub();
+    world.moved = { 1231: 'https://api.github.com/repos/briar-systems/mach-math/issues/17', 1240: 'https://api.github.com/repositories/9/issues/3' };
+    const p = new RepoPoller('o/r', new GitHub(http, token), 3600_000);
+    const a = await p.poll(undefined, T0, [1231, 1239, 1240]);
+    expect(a.forge.moved).toEqual({ 1231: { repo: 'briar-systems/mach-math', number: 17 } });
+    expect(world.probes).toBe(3);
+    const b = await p.poll(a.forge, T0 + 20_000, [1231, 1239, 1240]);
+    expect(b.forge.moved).toEqual(a.forge.moved);
+    expect(world.probes).toBe(3);
+  });
+});
+
 describe('GitHub.redirected', () => {
   it('keeps the token on api hops and drops it for the signed host', async () => {
     const seen: [string, string | undefined][] = [];

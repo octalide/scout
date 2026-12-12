@@ -69,6 +69,18 @@ export class GitHub {
     throw new GitHubError(`GET ${path}: too many redirects`, 310);
   }
 
+  // where a path redirects, read from one hop and never followed: undefined when it answers in place. not found and
+  // gone answer undefined too, other failures throw
+  async location(path: string): Promise<string | undefined> {
+    try {
+      const res = await this.request(path, {}, { redirect: 'manual' });
+      return res.status >= 300 && res.status < 400 ? res.headers['location'] : undefined;
+    } catch (e) {
+      if (e instanceof GitHubError && (e.status === 404 || e.status === 410)) return undefined;
+      throw e;
+    }
+  }
+
   // partial takes what resolved despite not-found errors, the field that did not resolve coming back null
   async graphql<T>(query: string, variables: Record<string, unknown>, opts: { partial?: boolean } = {}): Promise<T> {
     const res = await this.request('graphql', { 'content-type': 'application/json' }, { method: 'POST', body: JSON.stringify({ query, variables }) });

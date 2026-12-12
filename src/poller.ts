@@ -1,6 +1,6 @@
 import { isDone, verdictOf } from './checks.ts';
 import { diffForge, emptyMemory } from './events.ts';
-import { fromIssues, fromJobs, fromPulls, fromReleases, fromRuns, fromSnapshot, type IssuesRead, issuesQuery, type PullsRead, pullsQuery, type RestJobs, type RestReleases, type RestRuns, SNAPSHOT_QUERY, type Snapshot } from './forge.ts';
+import { fromIssues, goneIssues, fromJobs, fromPulls, fromReleases, fromRuns, fromSnapshot, type IssuesRead, issuesQuery, type PullsRead, pullsQuery, type RestJobs, type RestReleases, type RestRuns, SNAPSHOT_QUERY, type Snapshot } from './forge.ts';
 import type { GitHub } from './github.ts';
 import type { Forge, Issue, Pull, RepoName, Run, ScoutEvent } from './types.ts';
 import { pullFor } from './work.ts';
@@ -25,6 +25,8 @@ export class RepoPoller {
   readonly repo: RepoName;
   private readonly gh: GitHub;
   private readonly stallMs: number;
+  // issue numbers github answered in place or not at all when asked where they moved, not asked again this load
+  private readonly unmoved = new Set<number>();
 
   constructor(repo: RepoName, gh: GitHub, stallMs: number) {
     this.repo = repo;
@@ -49,13 +51,13 @@ export class RepoPoller {
       snapshotAt = now;
       fresh = true;
     }
-    const issues = await this.withPinned(base.issues, pinned, prev?.issues ?? []);
+    const { issues, moved } = await this.withPinned(base.issues, pinned, prev?.issues ?? [], prev?.moved ?? {});
     const pulls = await this.withPinnedPulls(base.pulls, pinned, prev?.pulls ?? [], fresh);
     const tags = { ...(prev?.tags ?? {}) };
     const runs = await this.withJobs(fromRuns(runsRead.body), prev?.runs ?? [], now);
     for (const r of runs) if (await this.isTag(r, tags)) r.tag = true;
     const releases = fromReleases(releasesRead.body).filter((r) => !r.draft);
-    const draft: Forge = { repo: this.repo, defaultBranch: base.defaultBranch, issues, pulls, runs, releases, memory: prev?.memory ?? emptyMemory(), tags, snapshotAt, polledAt: now };
+    const draft: Forge = { repo: this.repo, defaultBranch: base.defaultBranch, issues, pulls, runs, releases, memory: prev?.memory ?? emptyMemory(), tags, ...(Object.keys(moved).length ? { moved } : {}), snapshotAt, polledAt: now };
     const { events, memory } = diffForge(prev, draft, draft.memory, { now, stallMs: this.stallMs });
     const forge = { ...draft, memory };
     return { forge, events, changed: !prev || stripTime(prev) !== stripTime(forge) };
@@ -80,20 +82,32 @@ export class RepoPoller {
   }
 
   // the snapshot reads open issues to its first page and only the latest closed ones, so a pinned issue it misses is
-  // read by number. a read that fails keeps what was known of its issues
-  private async withPinned(issues: readonly Issue[], pinned: readonly number[], before: readonly Issue[]): Promise<Issue[]> {
+  // read by number. a read that fails keeps what was known of its issues. one that does not resolve, and is no pr, is
+  // asked where github redirects it, once: a transferred issue moves to its new reference
+  private async withPinned(issues: readonly Issue[], pinned: readonly number[], before: readonly Issue[], movedBefore: Readonly<Record<number, Ref>>): Promise<{ issues: Issue[]; moved: Record<number, Ref> }> {
     const held = new Set(issues.map((i) => i.number));
     const missing = [...new Set(pinned)].filter((n) => !held.has(n));
     const [owner, name] = this.repo.split('/') as [string, string];
     const known = new Map(before.map((i) => [i.number, i]));
     const out = [...issues];
-    for (let at = 0; at < missing.length; at += ISSUE_BATCH) {
-      const batch = missing.slice(at, at + ISSUE_BATCH);
+    const moved = { ...movedBefore };
+    const gone: number[] = [];
+    const unread = missing.filter((n) => moved[n] === undefined);
+    for (let at = 0; at < unread.length; at += ISSUE_BATCH) {
+      const batch = unread.slice(at, at + ISSUE_BATCH);
       const read = await this.gh.graphql<IssuesRead>(issuesQuery(batch), { owner, name }, { partial: true }).catch(() => undefined);
-      if (read) out.push(...fromIssues(read));
-      else out.push(...batch.flatMap((n) => known.get(n) ?? []));
+      if (read) {
+        out.push(...fromIssues(read));
+        gone.push(...Object.entries(goneIssues(read, batch)).flatMap(([n, why]) => (why === 'gone' ? [Number(n)] : [])));
+      } else out.push(...batch.flatMap((n) => known.get(n) ?? []));
     }
-    return out;
+    for (const n of gone) {
+      if (this.unmoved.has(n)) continue;
+      const to = movedTo(await this.gh.location(`repos/${this.repo}/issues/${n}`).catch(() => null));
+      if (to && (to.repo !== this.repo || to.number !== n)) moved[n] = to;
+      else if (to !== null) this.unmoved.add(n);
+    }
+    return { issues: out, moved };
   }
 
   // the snapshot reads only the latest closed prs, so the merged or closed pr of a pinned issue it misses is read by
@@ -133,6 +147,16 @@ export class RepoPoller {
 export function busy(f: Forge | undefined): boolean {
   if (!f) return false;
   return f.runs.some((r) => !isDone(r.state)) || f.pulls.some((p) => p.state === 'open' && verdictOf(p.checks) === 'pending');
+}
+
+type Ref = { repo: RepoName; number: number };
+
+// the issue a redirect names: only api.github.com/repos/<owner>/<name>/issues/<n>. null is a probe that failed, to ask
+// again next poll
+function movedTo(location: string | undefined | null): Ref | undefined | null {
+  if (location === null) return null;
+  const m = location === undefined ? null : /^https:\/\/api\.github\.com\/repos\/([\w.-]+\/[\w.-]+)\/issues\/(\d+)$/.exec(location);
+  return m ? { repo: m[1] as RepoName, number: Number(m[2]) } : undefined;
 }
 
 function withOld(r: Run, old: Run | undefined): Run {
