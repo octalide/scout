@@ -9,15 +9,15 @@ const N = namesOf(['o/r']);
 import { forge, issue, T0 } from './fixtures.ts';
 
 const choices: Choice[] = [
-  { id: 'q1', state: 'waiting', ref: 'o/r#7', title: 'parser', step: false },
-  { id: 'q2', state: 'under way', ref: 'step', title: '8.0.2 release', step: true },
-  { id: 'q3', state: 'waiting', ref: 'step', title: 'bump the pin', step: true },
-  { id: 'q4', state: 'done', ref: 'step', title: 'old', step: true },
+  { id: 'q1', state: 'waiting', ref: 'o/r#7', title: 'parser' },
+  { id: 'q2', state: 'under way', ref: 'step', title: '8.0.2 release' },
+  { id: 'q3', state: 'waiting', ref: 'step', title: 'bump the pin' },
+  { id: 'q4', state: 'done', ref: 'step', title: 'old' },
 ];
 
 describe('parseReply', () => {
   it('reads what the loop is on and the changes its work shows, line by line', () => {
-    expect(parseReply('on q2\ndone q2\nstart q3\nadd write the notes', choices, 'o/r', [])).toEqual({ on: { entry: 'q2' }, changes: [{ kind: 'done', id: 'q2' }, { kind: 'start', id: 'q3' }, { kind: 'add', text: 'write the notes' }] });
+    expect(parseReply('on q2\nstart q3\nadd write the notes', choices, 'o/r', [])).toEqual({ on: { entry: 'q2' }, changes: [{ kind: 'start', id: 'q3' }, { kind: 'add', text: 'write the notes' }] });
     expect(parseReply('on text bisecting a flaky test', choices, 'o/r', [])).toEqual({ on: { text: 'bisecting a flaky test' }, changes: [] });
     expect(parseReply('add #12', choices, 'o/r', [])).toEqual({ changes: [{ kind: 'add', issue: { repo: 'o/r', number: 12 } }] });
     expect(parseReply('none', choices, 'o/r', [])).toEqual({ changes: [] });
@@ -25,8 +25,7 @@ describe('parseReply', () => {
 
   it('drops a line that is not one of the forms or names an entry it may not', () => {
     expect(parseReply('start q2', choices, 'o/r', []).changes).toEqual([]);
-    expect(parseReply('done q1', choices, 'o/r', []).changes).toEqual([]);
-    expect(parseReply('done q4\non q4\nstart q9', choices, 'o/r', [])).toEqual({ changes: [] });
+    expect(parseReply('on q4\nstart q9', choices, 'o/r', [])).toEqual({ changes: [] });
     expect(parseReply('The agent is on q1.\nentry q1', choices, 'o/r', [])).toEqual({ changes: [] });
     expect(parseReply(`on text ${'x'.repeat(TEXT_MAX + 1)}`, choices, 'o/r', [])).toEqual({ changes: [] });
     expect(parseReply('add one\nadd two', choices, 'o/r', []).changes).toEqual([{ kind: 'add', text: 'one' }]);
@@ -34,7 +33,12 @@ describe('parseReply', () => {
   });
 
   it('makes three changes a reply at most', () => {
-    expect(parseReply('start q1\nstart q3\ndone q2\nadd more', choices, 'o/r', []).changes.length).toBe(3);
+    expect(parseReply('start q1\nstart q3\nadd more\nadd again', choices, 'o/r', []).changes.length).toBe(3);
+  });
+
+  it('never finishes an entry from a reply, and still starts one (issue 58)', () => {
+    expect(SYSTEM).not.toMatch(/^done /m);
+    expect(parseReply('done q2\ndone q3\nstart q3', choices, 'o/r', [])).toEqual({ changes: [{ kind: 'start', id: 'q3' }] });
   });
 });
 
@@ -47,7 +51,7 @@ describe('prompt', () => {
       { id: 'q3', text: 'old', source: 'queue', addedAt: T0, doneAt: T0 },
     ];
     const c = choicesOf(rowsOf(q, new Map([[f.repo, f]]), [], []), N);
-    expect(c.map((x) => [x.id, x.state, x.ref, x.step])).toEqual([['q1', 'waiting', 'r#7', false], ['q2', 'under way', 'step', true], ['q3', 'done', 'step', true]]);
+    expect(c.map((x) => [x.id, x.state, x.ref])).toEqual([['q1', 'waiting', 'r#7'], ['q2', 'under way', 'step'], ['q3', 'done', 'step']]);
     const lines = transcriptLines([
       { role: 'user', text: 'cut the release', toolUses: [] },
       { role: 'assistant', text: 'on it', toolUses: [{ tool: 'Bash', input: { command: 'git tag v8.0.2\nmore' } }] },
@@ -70,11 +74,11 @@ describe('applyChanges', () => {
   ];
 
   it('makes what still fits, marked, and says what it made', () => {
-    const out = applyChanges(q, [{ kind: 'start', id: 'q1' }, { kind: 'done', id: 'q2' }, { kind: 'done', id: 'q3' }, { kind: 'add', text: 'Bump the pin' }, { kind: 'add', issue: { repo: 'o/r', number: 12 } }, { kind: 'add', issue: { repo: 'o/r', number: 13 } }], new Set(), forges, T0 + 1, N);
-    expect(out.made).toEqual(['started q1 bump the pin', 'done q2 8.0.2 release', 'added q4 r#12']);
+    const out = applyChanges(q, [{ kind: 'start', id: 'q1' }, { kind: 'start', id: 'q2' }, { kind: 'add', text: 'Bump the pin' }, { kind: 'add', issue: { repo: 'o/r', number: 12 } }, { kind: 'add', issue: { repo: 'o/r', number: 13 } }], new Set(), forges, T0 + 1, N, { loop: 'main', on: { text: 'other work' } });
+    expect(out.made).toEqual(['started q1 bump the pin', 'added q4 r#12']);
     expect(out.queue.map((e) => [e.id, e.inferred, e.startedAt !== undefined, e.doneBy, e.source])).toEqual([
       ['q1', true, true, undefined, 'queue'],
-      ['q2', true, true, 'inferred', 'queue'],
+      ['q2', undefined, true, undefined, 'queue'],
       ['q3', undefined, true, undefined, 'queue'],
       ['q4', true, true, undefined, 'model'],
     ]);

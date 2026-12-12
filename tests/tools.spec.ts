@@ -80,7 +80,7 @@ describe('queue', () => {
     state.queue = [
       { id: 'q1', text: 'bump the pin', source: 'queue', addedAt: T0, startedAt: T0, inferred: true },
       { id: 'q2', text: 'write notes', source: 'model', addedAt: T0, startedAt: T0, inferred: true },
-      { id: 'q3', text: 'release', source: 'queue', addedAt: T0, startedAt: T0, doneAt: T0, doneBy: 'inferred', inferred: true },
+      { id: 'q3', text: 'release', source: 'model', addedAt: T0, startedAt: T0, doneAt: T0, doneBy: 'inferred', inferred: true },
     ];
     expect(await tool('view').run(e, { what: 'queue' }, undefined)).toMatch(/q1 bump the pin\n  .*~ inferred from a loop's work/);
     await q({ action: 'move', items: ['q3'], at: 'end' }, e);

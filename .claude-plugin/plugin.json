@@ -1,6 +1,6 @@
 {
   "name": "scout",
-  "version": "0.6.6",
+  "version": "0.6.7",
   "description": "GitHub awareness for a Claude Code session: the issues its agents work on, their PRs and CI, and repository events delivered as they happen.",
   "author": { "name": "octalide" },
   "license": "MIT",
@@ -15,7 +15,7 @@
     "track": {
       "type": "boolean",
       "title": "Track every loop's work",
-      "description": "Have the small model read what the main loop and each subagent did, at turn ends and every few tool calls, and start, finish or add queue entries the loops did not. Each change is marked ~ and an undo is not repeated",
+      "description": "Have the small model read what the main loop and each subagent did, at turn ends and every few tool calls, and start or add queue entries the loops did not. Each change is marked ~ and an undo is not repeated",
       "default": true
     }
   }
