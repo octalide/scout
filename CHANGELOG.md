@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.5
+
+- The pane's agent column is a marker, `◆`, that an agent holds the entry, with the count past one (`◆3`) and led by `~` when only an inferred loop holds it. The agent list keeps who they are, so an unnamed agent's whole description no longer fills the column.
+- No pane row wraps. A row wider than the pane was left to the renderer to cut, and rows that copy a link or open a tab are drawn as buttons, which it wrapped instead. Every row, the tab title and the tracker row included, is now cut at the pane's width with `…`, the title still giving way first, and the tab bar is cut at the pane's edge. Widths are counted in terminal columns, so a wide glyph counts as two, and a line break inside a title or event no longer breaks its row.
+- The words beside an agent's name in the agent list leave out a reference its name already gives (#54).
+
 ## 0.6.4
 
 - The pane's title column is the first to give way. Every other column, the agent column included, holds its longest text whole, and the title takes what is left, down to nothing, before anything else is cut. The agent column is no longer dropped on a narrow pane or capped at 14 columns (#52).

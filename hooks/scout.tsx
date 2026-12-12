@@ -3,17 +3,17 @@ import type { EngineInterface, Register } from 'claude-code';
 import { GitHub } from '../src/github.ts';
 import { Mailbox } from '../src/mailbox.ts';
 import { busy, RepoPoller } from '../src/poller.ts';
-import { type Names, namesOf, repoOfRemote } from '../src/repo.ts';
+import { itemKey, type Names, namesOf, repoOfRemote } from '../src/repo.ts';
 import { describeScope } from '../src/scope.ts';
 import { TOOLS, type ToolEnv } from '../src/tools.ts';
-import { agentLayout, agentRow, ansi, paneRows, type Row, statusText, type Tab, TABS, tabCounts, tabTitle, trackerRow } from '../src/view.ts';
+import { agentLayout, agentRow, ansi, clipRow, paneRows, type Row, statusText, type Tab, TABS, tabCounts, tabTitle, trackerRow } from '../src/view.ts';
 import { agentRows, applyChanges, pinnedOf, reconcile, reposOf, rowsOf, sessionRepos, settled, workOf } from '../src/queue.ts';
 import type { Entry, Forge, Guess, Letter, RepoName, ScoutEvent, Spends, Subscription, Tracker } from '../src/types.ts';
 import { choicesOf, MAIN, MAX_TOKENS, MESSAGES_FIRST, MODEL, NO_SPENDS, parseReply, promptOf, showsWork, SYSTEM, spent, TIMEOUT_MS, TRACK_EVERY, total, transcriptLines } from '../src/infer.ts';
 import { endedBy, expired, matches, retiredBy } from '../src/watch.ts';
 import { afterPoll, pollProblems, type Schedule } from '../src/schedule.ts';
 import { loopName, workTag } from '../src/format.ts';
-import { isLive, loopKey, markInherited, type Seat } from '../src/work.ts';
+import { isLive, loopKey, markInherited, refsIn, type Seat } from '../src/work.ts';
 
 type $ = EngineInterface;
 
@@ -354,16 +354,15 @@ function mailbox($: $): Mailbox {
   });
 }
 
-// rows of segments as text lines, each cut to the pane's width
-// one row of the pane: a button when it copies a link or opens a tab, plain text otherwise
+// one row of the pane, one line however it is drawn: a button when it copies a link or opens a tab, plain text otherwise
 function drawRow($: $, e: Parameters<$['ui']['resolve']>[0], row: Row, key: string) {
   const { Button, Text } = $.ui.resolve(e);
-  const parts = row.map((g) => <Text {...(g.color ? { color: g.color } : {})} dimColor={g.dim ?? false} bold={g.bold ?? false}>{g.text}</Text>);
+  const line = <Text wrap="truncate-end">{row.length ? row.map((g) => <Text {...(g.color ? { color: g.color } : {})} dimColor={g.dim ?? false} bold={g.bold ?? false}>{g.text}</Text>) : ' '}</Text>;
   const url = row.find((g) => g.url)?.url;
   const to = row.find((g) => g.to)?.to;
-  if (url) return <Button key={key} plain onPress={(press) => $.ui.copy({ text: url, surface: press.surface })}>{parts}</Button>;
-  if (to) return <Button key={key} plain onPress={() => update($, tabAtom, () => to)}>{parts}</Button>;
-  return <Text wrap="truncate-end">{row.length ? parts : ' '}</Text>;
+  if (url) return <Button key={key} plain onPress={(press) => $.ui.copy({ text: url, surface: press.surface })}>{line}</Button>;
+  if (to) return <Button key={key} plain onPress={() => update($, tabAtom, () => to)}>{line}</Button>;
+  return line;
 }
 
 // the pane: the tab bar, a rule and the open tab's title held at the top, and the tab's rows in the part that scrolls
@@ -371,9 +370,9 @@ function drawPane($: $, e: Parameters<$['ui']['resolve']>[0], tab: Tab, counts: 
   const { Box, Button, Text } = $.ui.resolve(e);
   return (
     <Box flexDirection="column">
-      <Box flexDirection="row">
+      <Box flexDirection="row" overflow="hidden">
         {TABS.map((t, k) => (
-          <Box flexDirection="row">
+          <Box flexDirection="row" flexShrink={0}>
             {k ? <Text> </Text> : null}
             <Button key={`tab:${t}`} plain hotkey={String(k + 1)} dimColor={t !== tab} label={t === 'all' ? t : `${t} ${counts[t]}`} onPress={() => update($, tabAtom, () => t)} />
           </Box>
@@ -458,9 +457,12 @@ export const register: Register = (on, options) => {
     };
     const rows = work(e.props.id);
     if (!rows.length) return next(e);
-    const names = namesOf(await sessionReposNow($, r.seats));
-    const tag = workTag(rows, names);
-    const label = e.props.label.startsWith(tag) ? e.props.label : `${tag} · ${e.props.label}`;
+    const known = await sessionReposNow($, r.seats);
+    const names = namesOf(known);
+    const seat = r.seats.find((s) => s.loop.id === e.props.id);
+    const shown = new Set(seat ? refsIn(loopName(seat.loop), seat.repo, known).map((i) => itemKey(i.repo, i.number)) : []);
+    const tag = workTag(rows, names, undefined, shown);
+    const label = !tag || e.props.label.startsWith(tag) ? e.props.label : `${tag} · ${e.props.label}`;
     let depth = 0;
     for (let p = e.props.parentId; p !== undefined; p = r.seats.find((s) => s.loop.id === p)?.loop.parentId) depth++;
     const layout = agentLayout(e.props.rowIds.map(work).filter((w) => w.length), e.props.columns ?? ROW_COLS, names);
@@ -483,7 +485,7 @@ export const register: Register = (on, options) => {
     const tracker = await read($, trackerAtom);
     const reading = [...r.inferring].map((k) => (k === MAIN ? 'main' : loopName(r.seats.find((x) => x.loop.id === k)?.loop ?? { id: k, description: k, status: '' })));
     const footer = trackerRow({ on: r.infer || r.track, reading, ...(tracker.last ? { last: tracker.last } : {}), spend: total(await read($, spendAtom)), now: input.now });
-    return drawPane($, e, tab, tabCounts(input), tabTitle(input, tab), paneRows(input, tab), footer, e.props.bodyColumns);
+    return drawPane($, e, tab, tabCounts(input), clipRow(tabTitle(input, tab), input.cols), paneRows(input, tab), clipRow(footer, input.cols), input.cols);
   });
 
   on('command.run', { command: PLUGIN }, async ($) => {

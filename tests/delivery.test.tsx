@@ -117,7 +117,7 @@ function rows(on: On) {
   return drawn;
 }
 
-test('an agent named for an issue draws its row from it, and one named for a pr keeps the engine row', async ($, on) => {
+test('an agent named for an issue draws its row from it, its label not repeating the reference, and one named for a pr keeps the engine row', async ($, on) => {
   const { world } = engine(on, [{ id: 'A', status: 'running', description: 'fix o/r#7' }, { id: 'B', status: 'running', description: 'ci on #101' }]);
   const drawn = rows(on);
   const clock = mock.clock(on, { now: T0 });
@@ -128,7 +128,7 @@ test('an agent named for an issue draws its row from it, and one named for a pr 
   await clock.advance(30_000);
   await $.ui.render(row('A'));
   await $.ui.render(row('B'));
-  expect(drawn.get('A')?.label).toBe('r#7 parser · reading files');
+  expect(drawn.get('A')?.label).toBe('parser · reading files');
   expect(plain(drawn.get('A')?.body)).toMatch(/^r#7 parser +running  13m   48k$/);
   expect(drawn.get('A')?.body).toContain('\x1b]8;;https://github.com/o/r/issues/7\x1b\\');
   expect(drawn.get('B')).toEqual({ label: 'reading files' });

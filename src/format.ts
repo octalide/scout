@@ -2,7 +2,7 @@ import { isDone, isPassing, verdictOf } from './checks.ts';
 import { describeScope } from './scope.ts';
 import type { Check, Issue, Job, Pull, Run, ScoutEvent, Spend, Spends, Subscription } from './types.ts';
 import { conditionText, type EntryRow, entryName } from './queue.ts';
-import type { Names } from './repo.ts';
+import { itemKey, type Names } from './repo.ts';
 import type { Loop } from './work.ts';
 
 export function ago(ms: number, now: number): string {
@@ -47,17 +47,49 @@ export function loopName(l: Loop): string {
 // text from a forge or a model, as one line
 export const oneLine = (s: string): string => s.replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ').trim();
 
+// a code point's terminal columns: none for a combining mark, joiner or selector, two for a wide or emoji glyph
+const ZERO = /[\p{Mn}\p{Me}\p{Cf}]/u;
+const WIDE = /[\p{Emoji_Presentation}\u{1100}-\u{115F}\u{2E80}-\u{303E}\u{3041}-\u{33FF}\u{3400}-\u{4DBF}\u{4E00}-\u{9FFF}\u{A000}-\u{A4CF}\u{AC00}-\u{D7A3}\u{F900}-\u{FAFF}\u{FE30}-\u{FE4F}\u{FF00}-\u{FF60}\u{FFE0}-\u{FFE6}\u{20000}-\u{3FFFD}]/u;
+const glyphCells = (c: string): number => (ZERO.test(c) ? 0 : WIDE.test(c) ? 2 : 1);
+
+// the terminal columns a text takes
+export function cells(s: string): number {
+  let n = 0;
+  for (const c of s) n += glyphCells(c);
+  return n;
+}
+
+// the longest start of a text that fits in n columns
+export function cutCells(s: string, n: number): string {
+  let out = '';
+  let w = 0;
+  for (const c of s) {
+    w += glyphCells(c);
+    if (w > n) break;
+    out += c;
+  }
+  return out;
+}
+
+// text cut to at most n columns, an ellipsis where it was cut
+export const clipCells = (s: string, n: number): string => (cells(s) <= n ? s : n > 0 ? `${cutCells(s, n - 1)}…` : '');
+
+// text padded with spaces out to n columns
+export const padCells = (s: string, n: number): string => s + ' '.repeat(Math.max(0, n - cells(s)));
+
 // the mark that leads work a model inferred
 export const INFERRED = '~';
 
 // what a loop works on, as the words beside its name in the agent list: one entry with its title, several by name.
-// inferred work is marked
-export function workTag(rows: readonly EntryRow[], names: Names, width = 48): string {
+// inferred work is marked. shown holds the issues the name already gives (itemKey), which the words leave out
+export function workTag(rows: readonly EntryRow[], names: Names, width = 48, shown: ReadonlySet<string> = new Set()): string {
+  const said = (r: EntryRow) => r.entry.issue !== undefined && shown.has(itemKey(r.entry.issue.repo, r.entry.issue.number));
   const one = rows.length === 1 ? rows[0] : undefined;
-  if (!one) return rows.map((r) => entryName(r.entry, names)).join(', ');
-  const t = oneLine(one.title);
-  const title = t.length > width ? `${t.slice(0, width - 1)}…` : t;
-  return `${one.inferred ? INFERRED : ''}${one.entry.issue ? `${entryName(one.entry, names)}${title ? ` ${title}` : ''}` : title}`;
+  if (!one) return rows.filter((r) => !said(r)).map((r) => entryName(r.entry, names)).join(', ');
+  const title = clipCells(oneLine(one.title), width);
+  const ref = one.entry.issue && !said(one) ? entryName(one.entry, names) : '';
+  const words = [ref, title].filter(Boolean).join(' ');
+  return words && one.inferred ? `${INFERRED}${words}` : words;
 }
 
 // the loops on an entry by name, those a model inferred marked
