@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.7
+
+- The tracker no longer finishes an entry a loop or a queue call made. It read a lane's report that a release PR was ready as the release step done, before anything merged or was tagged. The model's `done` reply is gone: an issue finishes when it closes, and a step when its condition holds (`release v0.2.*`, `merged #14`) or a queue call marks it done. A step naming a release with no condition waits for its `done`. The tracker still starts entries, and a step it added itself still ends when its loop moves on or ends (#58).
+
 ## 0.6.6
 
 - The pane's agent column has its `agent` header again, placed and styled as the other column headers, and the column is sized to fit both the header and the widest marker. It still shows only when an entry shown is held, and the title still gives way first (#56).

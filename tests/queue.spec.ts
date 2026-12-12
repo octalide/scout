@@ -336,12 +336,12 @@ describe('issue 50', () => {
     expect(applyChanges(q, [{ kind: 'add', issue: { repo: site, number: 172 } }], new Set(), forges(forge({ repo: site, issues: [issue(172, { labels: ['blocked'] })] })), T0, n).made).toEqual([]);
   });
 
-  it('starts and adds nothing from a reading whose tool calls were all bookkeeping, and still finishes steps', () => {
+  it('starts and adds nothing from a reading whose tool calls were all bookkeeping', () => {
     const f = forge({ repo: site, issues: [issue(171), issue(173)] });
     const q = [entry('q130', { issue: { repo: site, number: 171 } }), entry('q131', { text: 'mach-bench binaries wipe', startedAt: T0 })];
-    const changes = [{ kind: 'start', id: 'q130' }, { kind: 'add', issue: { repo: site, number: 173 } }, { kind: 'add', text: 'retitle the bench issue' }, { kind: 'done', id: 'q131' }] as const;
-    expect(applyChanges(q, changes, new Set(), forges(f), T0, n, { loop: 'main', works: false }).made).toEqual(['done q131 mach-bench binaries wipe']);
-    expect(applyChanges(q, changes, new Set(), forges(f), T0, n, { loop: 'main', works: true }).made).toEqual(['started q130 mach-site#171', 'added q132 mach-site#173', 'added q133 retitle the bench issue', 'done q131 mach-bench binaries wipe']);
+    const changes = [{ kind: 'start', id: 'q130' }, { kind: 'add', issue: { repo: site, number: 173 } }, { kind: 'add', text: 'retitle the bench issue' }] as const;
+    expect(applyChanges(q, changes, new Set(), forges(f), T0, n, { loop: 'main', works: false }).made).toEqual([]);
+    expect(applyChanges(q, changes, new Set(), forges(f), T0, n, { loop: 'main', works: true }).made).toEqual(['started q130 mach-site#171', 'added q132 mach-site#173', 'added q133 retitle the bench issue']);
   });
 
   it('re-keys an entry whose issue was transferred, keeping its state and title, and lets the new issue finish it', () => {

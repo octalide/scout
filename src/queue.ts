@@ -214,7 +214,7 @@ export function agentRows(s: Seat, queue: readonly Entry[], forges: ReadonlyMap<
 }
 
 // a change the tracker read from a loop's work, as the key a loop's undo of it is kept under
-export type Change = { kind: 'start'; id: string } | { kind: 'done'; id: string } | { kind: 'add'; text: string } | { kind: 'add'; issue: Ref };
+export type Change = { kind: 'start'; id: string } | { kind: 'add'; text: string } | { kind: 'add'; issue: Ref };
 
 export function changeKey(c: Change): string {
   if (c.kind !== 'add') return `${c.kind} ${c.id}`;
@@ -225,7 +225,7 @@ export function changeKey(c: Change): string {
 export function revertKey(e: Entry): string | undefined {
   if (!e.inferred) return undefined;
   if (e.source === 'model') return changeKey(e.issue ? { kind: 'add', issue: e.issue } : { kind: 'add', text: e.text ?? '' });
-  return changeKey({ kind: e.doneBy === 'inferred' ? 'done' : 'start', id: e.id });
+  return changeKey({ kind: 'start', id: e.id });
 }
 
 // what an entry is about in words: its issue's title, the title kept from it, or a step's text
@@ -238,10 +238,11 @@ const trackedStep = (e: Entry): boolean => e.source === 'model' && e.inferred ==
 // window read showed work, not only bookkeeping (filing, retitling, labelling, commenting, queue calls)
 export type ReadFrom = { loop: string; on?: { entry: string } | { text: string }; works?: boolean };
 
-// the queue with the tracker's changes made, each only where it still fits the entry as it stands now and a loop has not
+// the queue with the tracker's starts and adds made, each only where it still fits the entry as it stands now and a loop has not
 // undone it before, and a line for each made. nothing starts or is added from a window of bookkeeping alone, and an
-// issue labelled parked or blocked is never started or added. a step added is the reading loop's, and a step that loop added before ends
-// once a reading shows it moved on: on another entry or other work, or adding a new step
+// issue labelled parked or blocked is never started or added. the tracker finishes no entry a loop or queue call made,
+// which only its issue closing, its condition holding or a queue call ends. a step added is the reading loop's, and a
+// step that loop added before ends once a reading shows it moved on: on another entry or other work, or adding a new step
 export function applyChanges(queue: readonly Entry[], changes: readonly Change[], reverted: ReadonlySet<string>, forges: ReadonlyMap<RepoName, Forge>, now: number, names: Names, from?: ReadFrom): { queue: Entry[]; made: string[] } {
   let out = [...queue];
   const made: string[] = [];
@@ -252,7 +253,7 @@ export function applyChanges(queue: readonly Entry[], changes: readonly Change[]
   };
   const works = from?.works !== false;
   for (const c of changes) {
-    if (reverted.has(changeKey(c)) || (c.kind !== 'done' && !works)) continue;
+    if (reverted.has(changeKey(c)) || !works) continue;
     if (c.kind === 'add') {
       if ('issue' in c) {
         const i = c.issue;
@@ -277,7 +278,7 @@ export function applyChanges(queue: readonly Entry[], changes: readonly Change[]
     if (c.kind === 'start' && stateOf(e) === 'queued' && heldLabel(e.issue ? issueIn(forges, e.issue) : undefined) === undefined) {
       out = out.map((x) => (x === e ? { ...x, startedAt: now, inferred: true as const } : x));
       made.push(`started ${e.id} ${entryName(e, names)}`);
-    } else if (c.kind === 'done' && stateOf(e) !== 'done' && !e.issue && !e.when) finish(e);
+    }
   }
   if (from) {
     const on = from.on;
