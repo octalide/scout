@@ -56,13 +56,11 @@ describe('paneRows', () => {
     expect(paneRows({ names: N, rows: [], feed: [], now: T0, height: 10, cols: 80, failing: 'polling failed: o/r (x)', unreadable: 'not readable with this token: o/g' }).map(text).slice(0, 3)).toEqual(['polling failed: o/r (x)', 'not readable with this token: o/g', '']);
   });
 
-  it('drops the agent column on a narrow pane, and gives failing jobs one line', () => {
+  it('gives failing jobs one line', () => {
     const red = forge({ issues: [issue(7, { title: 'lexer rewrite' })], pulls: [pull(107, { checks: [check('test-aarch64', 'failure', 8), check('lint', 'success', 8)] })], runs: [run(8, { branch: 'feat/7', jobs: [{ id: 2, run: 8, name: 'test-aarch64', state: 'failure', url: 'u', steps: [] }] })] });
     const rs = rowsOf([entry('q7', { issue: { repo: 'o/r', number: 7 }, startedAt: T0 })], new Map([['o/r', red]]), [{ cwd: '/w', repo: 'o/r', branch: 'feat/7', loop: { id: 'a', name: 'fixer', description: 'fix', status: 'running' } }], []);
     const wide = paneRows({ names: N, rows: rs, feed: [], now: T0, height: 8, cols: 80 }).map(text);
     expect(wide.slice(1, 4)).toEqual(['   issue  title                                         pr          ci     agent', '●  r#7    lexer rewrite                                 #107        2/2    fixer', '     ✗ test-aarch64']);
-    const narrow = paneRows({ names: N, rows: rs, feed: [], now: T0, height: 8, cols: 40 }).map(text);
-    expect(narrow.slice(1, 3)).toEqual(['   issue  title        pr          ci', '●  r#7    lexer rewr…  #107        2/2']);
   });
 
   it('lists what the session watches between NEXT and EVENTS', () => {
@@ -209,5 +207,32 @@ describe('issue 48, steps', () => {
   it('keeps the owner of a repository outside the view where one in it shares the name', () => {
     expect(namesOf(['octalide/scout'])('someone/scout')).toBe('someone/scout');
     expect(namesOf(['octalide/scout'])('octalide/scout')).toBe('scout');
+  });
+});
+
+describe('issue 52', () => {
+  const f = forge({ issues: [issue(7, { title: 'lexer rewrite' })], pulls: [pull(107, { checks: [check('lint', 'success', 8)] })] });
+  const seat = (name: string) => [{ cwd: '/w', repo: 'o/r' as const, branch: 'feat/7', loop: { id: 'a', name, description: 'fix', status: 'running' } }];
+  const rs = (name: string) => rowsOf([entry('q7', { issue: { repo: 'o/r', number: 7 }, startedAt: T0 })], new Map([['o/r', f]]), seat(name), []);
+  const pane = (name: string, cols: number) => paneRows({ names: N, rows: rs(name), feed: [], now: T0, height: 8, cols }, 'now').map(text);
+
+  it('keeps the agent column whole on a narrow pane and shrinks the title', () => {
+    expect(pane('fixer', 40)).toEqual(['   issue  tit…  pr          ci     agent', '●  r#7    lex…  #107        1/1    fixer']);
+    const long = pane('octalide/scout#52 lane', 60);
+    expect(long[1]).toBe('●  r#7    lexer …  #107        1/1    octalide/scout#52 lane');
+    expect(long[1]).toHaveLength(60);
+  });
+
+  it('drops the title, then cuts nothing else, on a pane too narrow for it', () => {
+    for (const cols of [36, 20]) expect(pane('fixer', cols)).toEqual(['   issue  pr          ci     agent', '●  r#7    #107        1/1    fixer']);
+  });
+
+  it('gives an agent row\'s title no room before its other columns', () => {
+    const row = rs('fixer');
+    const draw = (cols: number) => text(agentRow({ rows: row, status: 'running', startTime: T0 - 12 * 60_000, tokenCount: 48_200, now: T0, depth: 0 }, agentLayout([row], cols, N)));
+    expect(draw(50)).toBe('r#7 lexer rewri…  #107       ●  running  12m   48k');
+    expect(draw(50)).toHaveLength(50);
+    expect(draw(38)).toBe('r#7   #107       ●  running  12m   48k');
+    expect(draw(20)).toBe(draw(38));
   });
 });

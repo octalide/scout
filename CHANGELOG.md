@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.4
+
+- The pane's title column is the first to give way. Every other column, the agent column included, holds its longest text whole, and the title takes what is left, down to nothing, before anything else is cut. The agent column is no longer dropped on a narrow pane or capped at 14 columns (#52).
+
 ## 0.6.3
 
 - The tracker counts only work as evidence for starting or adding an entry: code edited, built or committed for it, a lane spawned or named for it, or the loop saying it is doing it. Filing, retitling, labelling, commenting on or reading an issue and editing the queue are bookkeeping, shown to the model marked so, and a read whose tool calls kept records and did no work (reads alongside them do not count) starts and adds nothing.
