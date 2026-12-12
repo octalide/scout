@@ -71,26 +71,48 @@ export function toolLine(tool: string, input: Readonly<Record<string, unknown>>)
 type ToolUse = { tool: string; input: Readonly<Record<string, unknown>> };
 type Message = { role: 'user' | 'assistant'; text: string; toolUses: readonly ToolUse[] };
 
-// the tools whose every call keeps records rather than doing work: scout's own
+// what a tool call is to the tracker: bookkeeping keeps records, a read only looks, and work is everything else
+export type CallKind = 'bookkeeping' | 'read' | 'work';
+
+// the tools whose every call keeps records: scout's own
 const BOOKKEEPING_TOOLS: readonly RegExp[] = [/^mcp__scout__/];
+// the tools that only look
+const READ_TOOLS: readonly RegExp[] = [/^(?:Read|Grep|Glob|LS|ToolSearch|WebFetch|WebSearch)$/, /^mcp__scout__view$/];
 // the shell commands that keep records on github: filing, editing, labelling, commenting on, closing or reading issues,
 // and the issue api (sub-issue links, labels, comments), a value captured from one included
 const BOOKKEEPING_COMMANDS: readonly RegExp[] = [/^(?:\w+=\$\()?gh\s+(?:issue|label)\b/, /^(?:\w+=\$\()?gh\s+api\b.*\brepos\/[\w.-]+\/[\w.-]+\/(?:issues|labels)\b/];
+// the shell commands that only look, or move between directories, and the filters a command's output runs through
+const READ_COMMANDS: readonly RegExp[] = [
+  /^(?:cd|pwd|ls|cat|head|tail|grep|rg|jq|wc|sort|uniq|echo|true|find)\b/,
+  /^sed\s+-n\b/,
+  /^git\s+(?:-C\s+\S+\s+)?(?:status|log|diff|show|fetch|branch|rev-parse|worktree\s+list)\b/,
+  /^gh\s+(?:pr|run|release)\s+(?:view|list|checks|diff)\b/,
+];
 
-// whether a tool call only keeps records: a scout call, or a shell command each of whose parts is issue bookkeeping
-export function isBookkeeping(u: ToolUse): boolean {
-  if (BOOKKEEPING_TOOLS.some((r) => r.test(u.tool))) return true;
+// a command's parts, a heredoc's body taken out so its lines are not read as commands
+const commandParts = (command: string): string[] =>
+  command
+    .replace(/<<-?\s*(['"]?)(\w+)\1[^\n]*\n[\s\S]*?\n\s*\2\s*(?=\n|$)/g, '')
+    .split(/&&|\|\||[;\n|]/)
+    .map((p) => p.trim())
+    .filter((p) => /\w/.test(p));
+
+// what a tool call is: a scout call keeps records and its view reads; a shell command is bookkeeping when some part is
+// issue bookkeeping and the rest only look, a read when every part only looks, and work otherwise
+export function callKind(u: ToolUse): CallKind {
+  if (READ_TOOLS.some((r) => r.test(u.tool))) return 'read';
+  if (BOOKKEEPING_TOOLS.some((r) => r.test(u.tool))) return 'bookkeeping';
   const command = u.tool === 'Bash' && typeof u.input['command'] === 'string' ? u.input['command'] : undefined;
-  if (command === undefined) return false;
-  const parts = command.split(/&&|\|\||[;\n|]/).map((p) => p.trim()).filter(Boolean);
-  return parts.length > 0 && parts.every((p) => BOOKKEEPING_COMMANDS.some((r) => r.test(p)));
+  if (command === undefined) return 'work';
+  const kinds = commandParts(command).map((p) => (BOOKKEEPING_COMMANDS.some((r) => r.test(p)) ? 'bookkeeping' : READ_COMMANDS.some((r) => r.test(p)) ? 'read' : 'work'));
+  return kinds.includes('work') || !kinds.length ? 'work' : kinds.includes('bookkeeping') ? 'bookkeeping' : 'read';
 }
 
-// whether a window of a loop's transcript shows work: it called no tool, so only its words speak, or some call it made
-// was more than bookkeeping
+// whether a window of a loop's transcript shows work: some call it made was work, or none kept records, so its words
+// and reads speak for it
 export function showsWork(messages: readonly Message[]): boolean {
-  const uses = messages.flatMap((m) => m.toolUses);
-  return uses.length === 0 || uses.some((u) => !isBookkeeping(u));
+  const kinds = messages.flatMap((m) => m.toolUses.map(callKind));
+  return kinds.includes('work') || !kinds.includes('bookkeeping');
 }
 
 // a transcript as the model reads it: what was said and the tools called, bookkeeping marked so, never what the tools
@@ -100,7 +122,7 @@ export function transcriptLines(messages: readonly Message[]): string[] {
   for (const m of messages) {
     const t = oneLine(m.text);
     if (t) out.push(`${m.role}: ${clip(t, LINE_MAX)}`);
-    for (const u of m.toolUses) out.push(`${isBookkeeping(u) ? 'bookkeeping' : 'tool'}: ${toolLine(u.tool, u.input)}`);
+    for (const u of m.toolUses) out.push(`${callKind(u) === 'bookkeeping' ? 'bookkeeping' : 'tool'}: ${toolLine(u.tool, u.input)}`);
   }
   return out.slice(-LINES_MAX);
 }

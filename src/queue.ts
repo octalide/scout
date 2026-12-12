@@ -156,9 +156,9 @@ export type Guesses = Readonly<Record<string, Guess>>;
 // what a seat works on, from the strongest word to the weakest, each source alone: the entries its agent was given, else
 // what its agent's name or description names (the open issues, and the open steps whose text names one of the same
 // references or the same work in its words), else the issue its own branch names and the open entries whose pr head it
-// sits on, else what a model inferred. a subagent that sits where its parent does has no branch of its own. an assignment
-// is optional and, once made, outranks what the agent was named for. an inference is advisory: it labels and never
-// starts, and any other source replaces it
+// sits on, else what a model inferred. an issue github moved counts where it went. a subagent that sits where its
+// parent does has no branch of its own. an assignment is optional and, once made, outranks what the agent was named
+// for. an inference is advisory: it labels and never starts, and any other source replaces it
 export type Work = { held: Entry[]; issues: Ref[]; steps: Entry[]; guess?: { entry: Entry } | { text: string } };
 
 export function workOf(s: Seat, queue: readonly Entry[], forges: ReadonlyMap<RepoName, Forge>, guesses: Guesses = {}): Work {
@@ -168,7 +168,7 @@ export function workOf(s: Seat, queue: readonly Entry[], forges: ReadonlyMap<Rep
   if (named.issues.length || named.steps.length) return { held, ...named };
   const issues: Ref[] = [];
   const b = branchIssue(s);
-  if (b) issues.push(b);
+  if (b) issues.push(movedTo(forges, b) ?? b);
   for (const r of onHead(s, queue, forges)) if (!issues.some((x) => x.repo === r.repo && x.number === r.number)) issues.push(r);
   const g = issues.length ? undefined : guesses[loopKey(s.loop)];
   // an inferred entry counts while it is open
@@ -187,7 +187,7 @@ function namedWork(s: Seat, queue: readonly Entry[], forges: ReadonlyMap<RepoNam
   const steps = open.filter((e) => !e.issue && e.text !== undefined && ([...refKeys(e.text, s.repo)].some((k) => keys.has(k)) || covers(said, e.text)));
   const covered = new Set(steps.flatMap((e) => [...refKeys(e.text ?? '', s.repo)]));
   const isOpen = openIssue(forges);
-  const issues = namedRefs(s, queueRepos(queue)).filter((r) => isOpen(r) && (open.some((e) => e.issue?.repo === r.repo && e.issue.number === r.number) || !covered.has(`${r.repo.split('/')[1]!.toLowerCase()}#${r.number}`)));
+  const issues = namedRefs(s, queueRepos(queue)).map((r) => movedTo(forges, r) ?? r).filter((r) => isOpen(r) && (open.some((e) => e.issue?.repo === r.repo && e.issue.number === r.number) || !covered.has(`${r.repo.split('/')[1]!.toLowerCase()}#${r.number}`)));
   return { issues, steps };
 }
 
@@ -327,9 +327,7 @@ export function reconcile(queue: readonly Entry[], seats: readonly Seat[], forge
     const w = workOf(s, out, forges);
     const steps = new Set(w.steps.filter((e) => stateOf(e) === 'queued').map((e) => e.id));
     if (steps.size) out = out.map((e) => (steps.has(e.id) ? { ...e, startedAt: now } : e));
-    for (const named of w.issues) {
-      // a loop on a transferred issue's branch or name works on where it went
-      const at = movedTo(forges, named) ?? named;
+    for (const at of w.issues) {
       const held = out.find((e) => e.issue?.repo === at.repo && e.issue.number === at.number);
       if (held) {
         if (stateOf(held) === 'queued') out = out.map((e) => (e === held ? { ...e, startedAt: now } : e));

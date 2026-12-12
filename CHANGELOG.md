@@ -2,8 +2,8 @@
 
 ## 0.6.3
 
-- The tracker counts only work as evidence for starting or adding an entry: code edited, built or committed for it, a lane spawned or named for it, or the loop saying it is doing it. Filing, retitling, labelling, commenting on or reading an issue and editing the queue are bookkeeping, shown to the model marked so, and a read whose tool calls were all bookkeeping starts and adds nothing.
-- An issue labelled `parked` or `blocked` is never started or added by the tracker, and the model sees the label beside the entry. A branch, a description or a `queue start` still starts it.
+- The tracker counts only work as evidence for starting or adding an entry: code edited, built or committed for it, a lane spawned or named for it, or the loop saying it is doing it. Filing, retitling, labelling, commenting on or reading an issue and editing the queue are bookkeeping, shown to the model marked so, and a read whose tool calls kept records and did no work (reads alongside them do not count) starts and adds nothing.
+- An issue labelled `parked` or `blocked` is never started or added by the tracker, its repository read again first so a label set in the same window counts, and the model sees the label beside the entry. A branch, a description or a `queue start` still starts it.
 - An entry whose issue was transferred to another repository follows GitHub's redirect to its new reference, keeping its id, state, title and agents, and finishes when the new issue closes. A loop on the old reference's branch or name is placed on the new one.
 - `view queue` names references as the pane does, `repo#12`, and the README says why that stays unambiguous for a model reading it (#50).
 

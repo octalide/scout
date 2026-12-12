@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { type Choice, choicesOf, NO_SPEND, parseReply, promptOf, showsWork, spent, SYSTEM, TEXT_MAX, toolLine, transcriptLines } from '../src/infer.ts';
+import { callKind, type Choice, choicesOf, NO_SPEND, parseReply, promptOf, showsWork, spent, SYSTEM, TEXT_MAX, toolLine, transcriptLines } from '../src/infer.ts';
 import { applyChanges, changeKey, revertKey, rowsOf } from '../src/queue.ts';
 import { spendLines } from '../src/format.ts';
 import type { Entry } from '../src/types.ts';
@@ -116,6 +116,15 @@ describe('issue 50', () => {
     expect(showsWork([...keeping, at('Edit', { file_path: 'src/vectorise.mach' })])).toBe(true);
     expect(showsWork([...keeping, at('Bash', { command: 'git commit -m "fix(#1093): x" && gh issue comment 1093 -b done' })])).toBe(true);
     expect(showsWork([at('Agent', { description: 'briar-systems/mirl#1093 vectorise' })])).toBe(true);
+    const shapes = [
+      "gh issue create -R o/r --title x --body \"$(cat <<'EOF'\nfix the parser\nnpm test\nEOF\n)\"",
+      'cd ~/dev/r && gh issue edit 12 --add-label parked',
+      'gh issue view 50 -R o/r 2>&1 | head -40',
+    ];
+    for (const command of shapes) expect(callKind({ tool: 'Bash', input: { command } })).toBe('bookkeeping');
+    expect(showsWork([...keeping, at('Read', { file_path: 'src/a.ts' }), at('Bash', { command: 'git status && gh pr view 12' })])).toBe(false);
+    expect(showsWork([at('Read', { file_path: 'src/a.ts' })])).toBe(true);
+    expect(callKind({ tool: 'Bash', input: { command: 'npm test | tail -5' } })).toBe('work');
   });
 
   it('shows a held entry to the model as parked or blocked, and reads no start of it', () => {

@@ -371,3 +371,14 @@ describe('issue 50, a loop on the old reference', () => {
     expect(out).toEqual([entry('q1', { issue: { repo: 'x/m', number: 3 }, startedAt: T0 })]);
   });
 });
+
+describe('issue 50, loops follow the move', () => {
+  it('shows a loop named for or on the branch of a transferred issue on the re-keyed entry', () => {
+    const moved = forge({ repo: 'o/r', moved: { 12: { repo: 'x/m', number: 3 } } });
+    const target = forge({ repo: 'x/m', issues: [issue(3)] });
+    const q = reconcile([entry('q1', { issue: { repo: 'o/r', number: 12 }, startedAt: T0 })], [], forges(moved, target), T0);
+    const named = { cwd: '/w/other', repo: 'o/r' as const, loop: { id: 'a', description: 'o/r#12 parser', status: 'running' } };
+    const rows = rowsOf(q, forges(moved, target), [seat('fix/12'), named], []);
+    expect(rows[0]!.loops.map((l) => l.id ?? 'main')).toEqual(['main', 'a']);
+  });
+});

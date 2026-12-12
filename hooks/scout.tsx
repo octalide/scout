@@ -241,6 +241,10 @@ async function readLoop($: $, r: Runtime, key: string): Promise<void> {
     await update($, guessesAtom, (cur) => ({ ...cur, [key]: { label: seat.loop.label ?? '', at: now, ...on } }));
   }
   if (r.track && reading) {
+    // a label set in the same window is read before an issue starts, so a parked or blocked one is never started
+    const issueOf = (c: (typeof reading.changes)[number]) => (c.kind === 'add' ? ('issue' in c ? c.issue : undefined) : c.kind === 'start' ? queue.find((e) => e.id === c.id)?.issue : undefined);
+    const touched = new Set(reading.changes.flatMap((c) => issueOf(c)?.repo ?? []));
+    await Promise.all([...touched].map((repo) => pollNow($, r, repo, pinnedOf(queue, r.seats, repo))));
     const reverted = new Set((await read($, trackerAtom)).reverted);
     let made: string[] = [];
     await update($, queueAtom, (q) => {
