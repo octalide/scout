@@ -2,7 +2,7 @@ import { isDone, isPassing, verdictOf } from './checks.ts';
 import { isRepoName } from './repo.ts';
 import type { Check, Condition, Entry, Forge, Guess, Issue, Job, Pull, RepoName, ScoutEvent, Verdict } from './types.ts';
 import { globMatch } from './watch.ts';
-import { isLive, issueOfBranch, type Loop, loopKey, namedRefs, pullFor, type Seat, seatIssues } from './work.ts';
+import { branchIssue, isLive, issueOfBranch, type Loop, loopKey, MAIN, namedRefs, pullFor, refKeys, sameWork, type Seat } from './work.ts';
 
 // done entries kept for the conversation, the oldest dropped past this
 export const DONE_KEPT = 200;
@@ -118,31 +118,53 @@ type Ref = { repo: RepoName; number: number };
 // agent id -> what a small model last read it as working on
 export type Guesses = Readonly<Record<string, Guess>>;
 
-// what a seat works on: the entries its agent was given, else the issue its branch names, the open entries whose pr
-// head its branch is, and the open issues its agent's name or description names, else what a model inferred. an assignment is optional and, once made, outranks
-// what the agent was named for. an inference is advisory: it labels and never starts, and any other source replaces it
-export type Work = { held: Entry[]; issues: Ref[]; guess?: { entry: Entry } | { text: string } };
+// what a seat works on, from the strongest word to the weakest, each source alone: the entries its agent was given, else
+// what its agent's name or description names (the open issues, and the open steps whose text names one of the same
+// references or the same work in its words), else the issue its own branch names and the open entries whose pr head it
+// sits on, else what a model inferred. a subagent that sits where its parent does has no branch of its own. an assignment
+// is optional and, once made, outranks what the agent was named for. an inference is advisory: it labels and never
+// starts, and any other source replaces it
+export type Work = { held: Entry[]; issues: Ref[]; steps: Entry[]; guess?: { entry: Entry } | { text: string } };
 
 export function workOf(s: Seat, queue: readonly Entry[], forges: ReadonlyMap<RepoName, Forge>, guesses: Guesses = {}): Work {
   const held = heldBy(queue, s.loop.id);
-  if (held.length) return { held, issues: [] };
-  const issues = seatIssues(s, openIssue(forges));
+  if (held.length) return { held, issues: [], steps: [] };
+  const named = namedWork(s, queue, forges);
+  if (named.issues.length || named.steps.length) return { held, ...named };
+  const issues: Ref[] = [];
+  const b = branchIssue(s);
+  if (b) issues.push(b);
   for (const r of onHead(s, queue, forges)) if (!issues.some((x) => x.repo === r.repo && x.number === r.number)) issues.push(r);
   const g = issues.length ? undefined : guesses[loopKey(s.loop)];
   // an inferred entry counts while it is open
   const entry = g?.entry !== undefined ? queue.find((e) => e.id === g.entry && stateOf(e) !== 'done') : undefined;
-  return entry ? { held, issues, guess: { entry } } : g?.text ? { held, issues, guess: { text: g.text } } : { held, issues };
+  const w = { held, issues, steps: [] };
+  return entry ? { ...w, guess: { entry } } : g?.text ? { ...w, guess: { text: g.text } } : w;
 }
 
-// the open entries whose pr's head branch a seat sits on, whatever the branch is named
+// what a subagent's name and description name: the open steps that name a reference it names or the same work in their
+// words, and the open issues it names that no such step already covers
+function namedWork(s: Seat, queue: readonly Entry[], forges: ReadonlyMap<RepoName, Forge>): { issues: Ref[]; steps: Entry[] } {
+  if (s.loop.id === undefined) return { issues: [], steps: [] };
+  const said = `${s.loop.name ?? ''} ${s.loop.description}`;
+  const keys = refKeys(said, s.repo);
+  const open = queue.filter((e) => stateOf(e) !== 'done');
+  const steps = open.filter((e) => !e.issue && e.text !== undefined && ([...refKeys(e.text, s.repo)].some((k) => keys.has(k)) || sameWork(e.text, said)));
+  const covered = new Set(steps.flatMap((e) => [...refKeys(e.text ?? '', s.repo)]));
+  const isOpen = openIssue(forges);
+  const issues = namedRefs(s).filter((r) => isOpen(r) && (open.some((e) => e.issue?.repo === r.repo && e.issue.number === r.number) || !covered.has(`${r.repo.split('/')[1]!.toLowerCase()}#${r.number}`)));
+  return { issues, steps };
+}
+
+// the open entries whose pr's head branch a seat sits on, whatever the branch is named; none for an inherited directory
 function onHead(s: Seat, queue: readonly Entry[], forges: ReadonlyMap<RepoName, Forge>): Ref[] {
   const f = s.repo ? forges.get(s.repo) : undefined;
-  if (!f || s.branch === undefined) return [];
+  if (!f || s.branch === undefined || s.inherited) return [];
   return queue.flatMap((e) => (stateOf(e) !== 'done' && e.issue !== undefined && e.issue.repo === s.repo && pullFor(e.issue.number, f.pulls)?.head === s.branch ? [e.issue] : []));
 }
 
 // whether a source above inference already says what a seat is on, so a model is not asked
-export const settled = (w: Work): boolean => w.held.length > 0 || w.issues.length > 0;
+export const settled = (w: Work): boolean => w.held.length > 0 || w.issues.length > 0 || w.steps.length > 0;
 
 // the rows an agent's work reads as: its held entries, else the entry of each issue it is on (the bare issue before the
 // queue holds one), else what was inferred, marked so
@@ -152,7 +174,7 @@ export function agentRows(s: Seat, queue: readonly Entry[], forges: ReadonlyMap<
     const e = 'entry' in w.guess ? w.guess.entry : { id: '', text: w.guess.text, source: 'loop' as const, addedAt: 0 };
     return [{ ...rowOf(e, forges, seats, [], queue, guesses), inferred: true }];
   }
-  const entries = w.held.length ? w.held : w.issues.map((i) => queue.find((e) => stateOf(e) !== 'done' && e.issue?.repo === i.repo && e.issue.number === i.number) ?? { id: '', issue: i, source: 'loop' as const, addedAt: 0 });
+  const entries = w.held.length ? w.held : [...w.issues.map((i) => queue.find((e) => stateOf(e) !== 'done' && e.issue?.repo === i.repo && e.issue.number === i.number) ?? { id: '', issue: i, source: 'loop' as const, addedAt: 0 }), ...w.steps];
   return entries.map((e) => rowOf(e, forges, seats, [], queue, guesses));
 }
 
@@ -171,11 +193,26 @@ export function revertKey(e: Entry): string | undefined {
   return changeKey({ kind: e.doneBy === 'inferred' ? 'done' : 'start', id: e.id });
 }
 
+// what an entry is about in words: its issue's title, the title kept from it, or a step's text
+export const titleOf = (e: Entry, forges: ReadonlyMap<RepoName, Forge>): string => (e.issue ? (issueIn(forges, e.issue)?.title ?? e.title ?? '') : (e.text ?? ''));
+
+// a step the tracker added and still holds: no queue call has taken it up
+const trackedStep = (e: Entry): boolean => e.source === 'model' && e.inferred === true && !e.issue && !e.when && stateOf(e) !== 'done';
+
+// the loop a reading came from and what it read the loop as on, for the steps that loop added
+export type ReadFrom = { loop: string; on?: { entry: string } | { text: string } };
+
 // the queue with the tracker's changes made, each only where it still fits the entry as it stands now and a loop has not
-// undone it before, and a line for each made
-export function applyChanges(queue: readonly Entry[], changes: readonly Change[], reverted: ReadonlySet<string>, forges: ReadonlyMap<RepoName, Forge>, now: number): { queue: Entry[]; made: string[] } {
+// undone it before, and a line for each made. a step added is the reading loop's, and a step that loop added before ends
+// once a reading shows it moved on: on another entry or other work, or adding a new step
+export function applyChanges(queue: readonly Entry[], changes: readonly Change[], reverted: ReadonlySet<string>, forges: ReadonlyMap<RepoName, Forge>, now: number, from?: ReadFrom): { queue: Entry[]; made: string[] } {
   let out = [...queue];
   const made: string[] = [];
+  const added = new Set<string>();
+  const finish = (e: Entry) => {
+    out = out.map((x) => (x === e ? { ...x, startedAt: x.startedAt ?? now, doneAt: now, doneBy: 'inferred' as const, inferred: true as const } : x));
+    made.push(`done ${e.id} ${entryName(e)}`);
+  };
   for (const c of changes) {
     if (reverted.has(changeKey(c))) continue;
     if (c.kind === 'add') {
@@ -187,9 +224,11 @@ export function applyChanges(queue: readonly Entry[], changes: readonly Change[]
         made.push(`added ${e.id} ${entryName(e)}`);
       } else {
         const t = c.text.toLowerCase();
-        if (out.some((e) => (e.text ?? '').toLowerCase() === t)) continue;
-        const e: Entry = { id: nextId(out), text: c.text, source: 'model', inferred: true, addedAt: now, startedAt: now };
+        // no step for work an entry, open or done, already names
+        if (out.some((e) => { const w = titleOf(e, forges); return w.toLowerCase() === t || sameWork(w, c.text); })) continue;
+        const e: Entry = { id: nextId(out), text: c.text, source: 'model', inferred: true, ...(from ? { loop: from.loop } : {}), addedAt: now, startedAt: now };
         out = [...out, e];
+        added.add(e.id);
         made.push(`added ${e.id} ${c.text}`);
       }
       continue;
@@ -199,9 +238,13 @@ export function applyChanges(queue: readonly Entry[], changes: readonly Change[]
     if (c.kind === 'start' && stateOf(e) === 'queued') {
       out = out.map((x) => (x === e ? { ...x, startedAt: now, inferred: true as const } : x));
       made.push(`started ${e.id} ${entryName(e)}`);
-    } else if (c.kind === 'done' && stateOf(e) !== 'done' && !e.issue && !e.when) {
-      out = out.map((x) => (x === e ? { ...x, startedAt: x.startedAt ?? now, doneAt: now, doneBy: 'inferred' as const, inferred: true as const } : x));
-      made.push(`done ${e.id} ${entryName(e)}`);
+    } else if (c.kind === 'done' && stateOf(e) !== 'done' && !e.issue && !e.when) finish(e);
+  }
+  if (from) {
+    const on = from.on;
+    for (const e of out.filter((x) => trackedStep(x) && x.loop === from.loop && !added.has(x.id))) {
+      const still = on === undefined ? added.size === 0 : 'entry' in on ? on.entry === e.id : on.text.toLowerCase() === (e.text ?? '').toLowerCase() || sameWork(on.text, e.text ?? '');
+      if (!still) finish(e);
     }
   }
   return { queue: out, made };
@@ -227,16 +270,25 @@ function finished(e: Entry, forges: ReadonlyMap<RepoName, Forge>): Pick<Entry, '
 
 // the queue after a look at where the loops sit and what the forge says. a live loop on an issue's branch, or an agent
 // named for the issue, starts its entry, or adds one started when the queue lacks it (unless the issue already closed); the forge finishes entries
-// whose issue closed or whose condition held
+// whose issue closed or whose condition held. an open issue entry keeps its issue's title as the forge last gave it, so a finished one still reads by it once the
+// forge stops reading the issue. a step the tracker added and still holds ends with the loop it came from, and goes
+// once another entry names the same work: the queue now holds that work as the loops or the queue call put it
 export function reconcile(queue: readonly Entry[], seats: readonly Seat[], forges: ReadonlyMap<RepoName, Forge>, now: number): Entry[] {
+  const live = new Set(seats.filter((s) => isLive(s.loop)).map((s) => loopKey(s.loop)));
   let out = queue.map((e) => {
     if (stateOf(e) === 'done') return e;
-    const end = finished(e, forges);
-    return end ? { ...e, ...end, startedAt: e.startedAt ?? end.doneAt } : e;
+    const t = e.issue ? issueIn(forges, e.issue)?.title : undefined;
+    const titled = t !== undefined && t !== e.title ? { ...e, title: t } : e;
+    const end = finished(titled, forges) ?? (trackedStep(titled) && titled.loop !== undefined && titled.loop !== MAIN && !live.has(titled.loop) ? { doneAt: now, doneBy: 'inferred' as const } : undefined);
+    return end ? { ...titled, ...end, startedAt: titled.startedAt ?? end.doneAt } : titled;
   });
+  out = out.filter((e) => !trackedStep(e) || !out.some((o) => o !== e && !trackedStep(o) && sameWork(titleOf(o, forges), e.text ?? '')));
   for (const s of seats) {
     if (!isLive(s.loop)) continue;
-    for (const at of workOf(s, out, forges).issues) {
+    const w = workOf(s, out, forges);
+    const steps = new Set(w.steps.filter((e) => stateOf(e) === 'queued').map((e) => e.id));
+    if (steps.size) out = out.map((e) => (steps.has(e.id) ? { ...e, startedAt: now } : e));
+    for (const at of w.issues) {
       const held = out.find((e) => e.issue?.repo === at.repo && e.issue.number === at.number);
       if (held) {
         if (stateOf(held) === 'queued') out = out.map((e) => (e === held ? { ...e, startedAt: now } : e));
@@ -294,6 +346,7 @@ export function rowOf(entry: Entry, forges: ReadonlyMap<RepoName, Forge>, seats:
     if (w.held.length) {
       if (w.held.some((h) => h.id === entry.id)) on.push(s);
     } else if (i !== undefined && w.issues.some((x) => x.repo === i.repo && x.number === i.number)) on.push(s);
+    else if (w.steps.some((x) => x.id === entry.id)) on.push(s);
     else if (w.guess && 'entry' in w.guess && w.guess.entry.id === entry.id) guessed.push(s.loop);
   }
   const last = [...feed].reverse().find((e) => eventFor(entry, pull, e));
@@ -302,7 +355,8 @@ export function rowOf(entry: Entry, forges: ReadonlyMap<RepoName, Forge>, seats:
   return {
     entry,
     state: stateOf(entry),
-    title: issue?.title ?? entry.text ?? entryName(entry),
+    // never the reference: an issue whose title scout has not read has none yet
+    title: issue?.title ?? entry.title ?? entry.text ?? (entry.issue ? '' : entry.id),
     ...(issue ? { issue } : {}),
     ...(pull ? { pull } : {}),
     verdict: verdictOf(checks),

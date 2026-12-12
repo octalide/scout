@@ -56,7 +56,7 @@ export function workTag(rows: readonly EntryRow[], width = 48): string {
   if (!one) return rows.map((r) => entryName(r.entry)).join(', ');
   const t = oneLine(one.title);
   const title = t.length > width ? `${t.slice(0, width - 1)}…` : t;
-  return `${one.inferred ? INFERRED : ''}${one.entry.issue ? `${entryName(one.entry)}${one.issue ? ` ${title}` : ''}` : title}`;
+  return `${one.inferred ? INFERRED : ''}${one.entry.issue ? `${entryName(one.entry)}${title ? ` ${title}` : ''}` : title}`;
 }
 
 // the loops on an entry by name, those a model inferred marked
@@ -67,7 +67,7 @@ const clock = (ms: number) => new Date(ms).toISOString().slice(11, 16);
 // an entry in full: what it is, where it stands, and what is on it
 export function entryLine(row: EntryRow, now: number): string {
   const { entry: e, pull } = row;
-  const head = `${e.id} ${e.issue ? `${entryName(e)} ${row.title}` : row.title}`;
+  const head = `${e.id} ${e.issue ? [entryName(e), row.title].filter(Boolean).join(' ') : row.title}`;
   const when = e.doneAt !== undefined ? `done ${e.doneBy ?? ''} ${clock(e.doneAt)}${e.startedAt !== undefined ? ` (started ${clock(e.startedAt)})` : ''}` : e.startedAt !== undefined ? `active since ${clock(e.startedAt)}` : 'queued';
   const parts = [
     when.trim(),

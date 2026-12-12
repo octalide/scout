@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { agentRows, assign, DONE_KEPT, findEntry, parseCondition, pinnedOf, parseIssue, place, reconcile, reposOf, rowsOf, settled, stateOf, workOf } from '../src/queue.ts';
+import { agentRows, applyChanges, assign, DONE_KEPT, findEntry, parseCondition, pinnedOf, parseIssue, place, reconcile, reposOf, rowsOf, settled, stateOf, workOf } from '../src/queue.ts';
 import { entryLine, workTag } from '../src/format.ts';
-import { issueOfBranch as fromWork, refsIn, type Seat, seatIssues } from '../src/work.ts';
-import type { Entry, Forge } from '../src/types.ts';
+import { issueOfBranch as fromWork, markInherited, refKeys, refsIn, sameWork, type Seat } from '../src/work.ts';
+import type { Entry, Forge, RepoName } from '../src/types.ts';
 import { check, forge, issue, iso, pull, release, run, T0 } from './fixtures.ts';
 
 const main = { description: 'main', status: 'running' };
@@ -31,12 +31,15 @@ describe('attribution', () => {
     expect(refsIn('#7', undefined)).toEqual([]);
   });
 
-  it("takes a seat's issues from its branch, and an agent's from its name and description", () => {
-    const all = () => true;
-    expect(seatIssues(seat('feat/5', { ...agent('a'), name: 'o/x#9' } as never), all)).toEqual([{ repo: 'o/r', number: 5 }, { repo: 'o/x', number: 9 }]);
-    expect(seatIssues(seat('main', { ...agent('a'), description: 'review #2 and #3' } as never), all)).toEqual([{ repo: 'o/r', number: 2 }, { repo: 'o/r', number: 3 }]);
-    expect(seatIssues(seat('main', { ...agent('a'), description: 'review #2 and #3' } as never), (r) => r.number === 3)).toEqual([{ repo: 'o/r', number: 3 }]);
-    expect(seatIssues(seat('main', { ...main, description: 'main #4' }), all)).toEqual([]);
+  it("takes an agent's issues from its name and description over its branch, and a seat's from its branch", () => {
+    const f = forge({ issues: [issue(2), issue(3), issue(5)] });
+    const fx = forge({ repo: 'o/x', issues: [issue(9)] });
+    const issues = (s: Seat, fs = forges(f, fx)) => workOf(s, [], fs).issues;
+    expect(issues(seat('feat/5', { ...agent('a'), name: 'o/x#9' } as never))).toEqual([{ repo: 'o/x', number: 9 }]);
+    expect(issues(seat('feat/5', agent('a')))).toEqual([{ repo: 'o/r', number: 5 }]);
+    expect(issues(seat('main', { ...agent('a'), description: 'review #2 and #3' } as never))).toEqual([{ repo: 'o/r', number: 2 }, { repo: 'o/r', number: 3 }]);
+    expect(issues(seat('main', { ...agent('a'), description: 'review #2 and #4' } as never))).toEqual([{ repo: 'o/r', number: 2 }]);
+    expect(issues(seat('feat/5', { ...main, description: 'main #4' }))).toEqual([{ repo: 'o/r', number: 5 }]);
   });
 
   it('adds nothing for a pr number or a number the forge does not know, and polls them to find out', () => {
@@ -89,7 +92,7 @@ describe('inference', () => {
     const g = { a: { label: 'x', at: T0, entry: 'q1' } };
     expect(settled(workOf(loose, q, forges(f), g))).toBe(false);
     expect(workTag(agentRows(loose, q, forges(f), [loose], g))).toBe('~8.0.2 release');
-    expect(reconcile(q, [loose], forges(f), T0)).toEqual(q);
+    expect(reconcile(q, [loose], forges(f), T0).map(({ title: _, ...e }) => e)).toEqual(q);
     const rows = rowsOf(q, forges(f), [loose], [], g);
     expect(rows.map((r) => [r.entry.id, r.loops.map((l) => l.id), r.guessed.map((l) => l.id)])).toEqual([['q1', [], ['a']], ['q2', [], []], ['q3', [], []]]);
     expect(entryLine(rows[0]!, T0)).toContain('on it: ~agent a');
@@ -113,7 +116,7 @@ describe('inference', () => {
     const onHead = seat('parser-work', agent('d'));
     const waiting = [entry('q1', { text: '8.0.2 release' }), entry('q2', { issue: { repo: 'o/r', number: 8 } })];
     const g = { d: { label: 'x', at: T0, entry: 'q1' } };
-    expect(workOf(onHead, waiting, forges(fp), g)).toEqual({ held: [], issues: [{ repo: 'o/r', number: 8 }] });
+    expect(workOf(onHead, waiting, forges(fp), g)).toEqual({ held: [], issues: [{ repo: 'o/r', number: 8 }], steps: [] });
     expect(settled(workOf(onHead, waiting, forges(fp), g))).toBe(true);
     expect(workTag(agentRows(onHead, waiting, forges(fp), [onHead], g))).toBe('o/r#8 issue 8');
     expect(rowsOf(waiting, forges(fp), [onHead], [], g).map((r) => [r.entry.id, r.loops.map((l) => l.id), r.guessed.map((l) => l.id)])).toEqual([['q1', [], []], ['q2', ['d'], []]]);
@@ -125,6 +128,85 @@ describe('inference', () => {
     expect(agentRows(loose, q, forges(f), [], { a: { label: 'x', at: T0, entry: 'q9' } })).toEqual([]);
     expect(agentRows(loose, q, forges(f), [], { a: { label: 'x', at: T0 } })).toEqual([]);
     expect(workOf(seat('main'), q, forges(f), { undefined: { label: 'x', at: T0, entry: 'q1' } }).guess).toBeUndefined();
+  });
+});
+
+describe('issue 46', () => {
+  const at = (cwd: string, branch: string, loop: Seat['loop'], repo: RepoName = 'o/r'): Seat => ({ cwd, repo, branch, loop });
+  const named = (id: string, description: string, parentId?: string) => ({ id, description, status: 'running', ...(parentId ? { parentId } : {}) });
+
+  it("attributes each loop alone: a subagent never takes its parent's branch, and one placed by its description sits nowhere else", () => {
+    const f = forge({ issues: [issue(83), issue(1), issue(2)] });
+    const q = [entry('q100', { issue: { repo: 'o/r', number: 83 }, startedAt: T0 }), entry('q101', { issue: { repo: 'o/r', number: 1 } }), entry('q102', { text: 'file and plan the ABI epic' })];
+    const seats = markInherited([
+      at('/w/r-83', 'fix/83', main),
+      at('/w/r-83', 'fix/83', named('a', 'o/r#1 parser')),
+      at('/w/r-83', 'fix/83', named('b', 'plan ABI epic')),
+      at('/w/r-83', 'fix/83', named('c', 'look around')),
+      at('/w/r-2', 'fix/2', named('d', 'helper')),
+      at('/w/r-2', 'fix/2', named('e', 'nested helper', 'd')),
+    ]);
+    expect(seats.map((s) => s.inherited)).toEqual([undefined, true, true, true, undefined, true]);
+    const rows = rowsOf(reconcile(q, seats, forges(f), T0), forges(f), seats, []);
+    expect(rows.map((r) => [r.entry.id, r.loops.map((l) => l.id ?? 'main')])).toEqual([['q100', ['main']], ['q101', ['a']], ['q102', ['b']], ['q103', ['d']]]);
+    expect(rows.map((r) => r.state)).toEqual(['active', 'active', 'active', 'active']);
+    expect(settled(workOf(seats[3]!, q, forges(f)))).toBe(false);
+  });
+
+  it('places a subagent on the steps its description names, by any spelling of a reference or by the same words', () => {
+    const f = forge({ repo: 'b/bsds', issues: [issue(68), issue(95)] });
+    const q = [
+      entry('q107', { text: 'triage obsolete candidates: b/bsds#68, b/bsds#95, b/mach#5239, b/mach-acme#138' }),
+      entry('q106', { text: 'mach-bench#59 benchmark PR' }),
+      entry('q102', { text: 'file and plan the ABI epic' }),
+      entry('q108', { text: 'retire the old memory note' }),
+    ];
+    const lane = at('/w/h', 'main', named('h', 'housekeeping: triage bsds#68 bsds#95 mach#5239 mach-acme#138, mach-bench#59, plan ABI epic'), 'b/bsds');
+    const w = workOf(lane, q, forges(f));
+    expect([w.steps.map((e) => e.id), w.issues]).toEqual([['q107', 'q106', 'q102'], []]);
+    expect(reconcile(q, [lane], forges(f), T0).map((e) => [e.id, stateOf(e)])).toEqual([['q107', 'active'], ['q106', 'active'], ['q102', 'active'], ['q108', 'queued']]);
+    expect(refKeys('owner/x#1 x#2 #3', 'o/r')).toEqual(new Set(['x#1', 'x#2', 'r#3']));
+    expect(sameWork('housekeeping notes', 'file the housekeeping epic')).toBe(false);
+    expect(sameWork('str_search loss analysis issue draft for mach-bench', 'str_search loss analysis')).toBe(true);
+  });
+
+  it('adds no step for work an entry already names, and folds one in once an entry for it arrives', () => {
+    const f = forge({ repo: 'b/mirl', issues: [issue(93, { title: 'str_search loss analysis' })] });
+    const fs = forges(f);
+    const q = [entry('q111', { issue: { repo: 'b/mirl', number: 93 }, startedAt: T0 })];
+    expect(applyChanges(q, [{ kind: 'add', text: 'str_search loss analysis issue draft for mach-bench' }], new Set(), fs, T0, { loop: 'main' }).made).toEqual([]);
+    const early = applyChanges([], [{ kind: 'add', text: 'str_search loss analysis issue draft for mach-bench' }], new Set(), fs, T0, { loop: 'main' }).queue;
+    expect(early.map((e) => [e.id, e.loop])).toEqual([['q1', 'main']]);
+    expect(reconcile([...early, entry('q2', { issue: { repo: 'b/mirl', number: 93 } })], [], fs, T0).map((e) => e.id)).toEqual(['q2']);
+  });
+
+  it("finishes a step the tracker added once its loop moves on or ends, and not once a queue call took it up", () => {
+    const fs = forges(forge());
+    const add = (loop: string) => applyChanges([], [{ kind: 'add', text: 'retire the memory note' }], new Set(), fs, T0, { loop }).queue;
+    const step = add('main');
+    expect(applyChanges(step, [], new Set(), fs, T0 + 1, { loop: 'main', on: { text: 'retiring the memory note' } }).made).toEqual([]);
+    expect(applyChanges(step, [], new Set(), fs, T0 + 1, { loop: 'a', on: { text: 'other work' } }).made).toEqual([]);
+    const moved = applyChanges(step, [], new Set(), fs, T0 + 1, { loop: 'main', on: { text: 'cutting the release' } });
+    expect([moved.made, moved.queue[0]?.doneBy]).toEqual([['done q1 retire the memory note'], 'inferred']);
+    expect(applyChanges(step, [{ kind: 'add', text: 'cut the release' }], new Set(), fs, T0 + 1, { loop: 'main' }).made).toEqual(['added q2 cut the release', 'done q1 retire the memory note']);
+    const sub = add('a');
+    expect(stateOf(reconcile(sub, [seat('main', agent('a'))], fs, T0)[0]!)).toBe('active');
+    expect(stateOf(reconcile(sub, [seat('main', agent('a', 'completed'))], fs, T0)[0]!)).toBe('done');
+    expect(stateOf(reconcile(step, [], fs, T0)[0]!)).toBe('active');
+    const taken = sub.map(({ inferred: _, ...e }) => e);
+    expect(stateOf(reconcile(taken, [], fs, T0)[0]!)).toBe('active');
+  });
+
+  it("keeps an issue entry's title once its issue closes, and never reads the reference as its title", () => {
+    const open = forge({ issues: [issue(316, { title: 'admit mach 8' })] });
+    const q = reconcile([entry('q92', { issue: { repo: 'o/r', number: 316 }, startedAt: T0 })], [], forges(open), T0);
+    expect(q[0]?.title).toBe('admit mach 8');
+    const closed = reconcile(q, [], forges(forge({ issues: [issue(316, { title: 'admit mach 8', state: 'closed', closedAt: iso(T0) })] })), T0);
+    const [row] = rowsOf(closed, forges(forge()), [], []);
+    expect([row?.state, row?.title, entryLine(row!, T0).split('\n')[0]]).toEqual(['done', 'admit mach 8', 'q92 o/r#316 admit mach 8']);
+    const [bare] = rowsOf([entry('q9', { issue: { repo: 'o/r', number: 9 } })], forges(forge()), [], []);
+    expect(bare?.title).toBe('');
+    expect(entryLine(bare!, T0).split('\n')[0]).toBe('q9 o/r#9');
   });
 });
 

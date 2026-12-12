@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.1
+
+- Each loop is placed by its strongest source alone: what it was given, then its description, then its own branch. A subagent sitting in its parent's or the session's directory no longer takes that branch's issue, so a main loop on a lane's branch stops gathering every subagent under that lane's entry.
+- A subagent's description places it on queued steps that name one of its references, however spelled (`owner/repo#12`, `repo#12`, `#12`), or most of its words, and starts them. An issue it names that such a step covers joins no new entry.
+- The tracker adds no step an entry already names by its issue or its words. A step it added belongs to the loop it read, finishes when that loop is next read on other work or the subagent ends, and goes once another entry names the same work.
+- An issue entry keeps its issue's title once it closes, and an issue whose title scout never read shows none instead of its reference twice (#46).
+
 ## 0.6.0
 
 - The small model follows the main loop as well as every subagent, at turn ends and every few tool calls, reading what each loop said and called since it last looked. It starts entries a loop began, marks done steps a loop finished, and adds work under way the queue lacks, at most one a call. Each change is marked `~`, a queue call on the entry clears the mark, and an undone change is not made again. The `track` option turns it off.
