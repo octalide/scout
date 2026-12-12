@@ -1,5 +1,5 @@
 import { isDone } from './checks.ts';
-import { ago, INFERRED, loopNames, oneLine, tokens } from './format.ts';
+import { ago, cells, clipCells, cutCells, INFERRED, oneLine, padCells, tokens } from './format.ts';
 import { describeScope } from './scope.ts';
 import type { ScoutEvent, Spend, Subscription, Verdict } from './types.ts';
 import type { EntryRow } from './queue.ts';
@@ -20,8 +20,6 @@ const VERDICT: Record<Verdict, { mark: string; color?: string }> = {
   pending: { mark: '◐', color: 'yellow' },
   none: { mark: '○' },
 };
-
-const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, Math.max(0, n - 1))}…` : s);
 
 // where an entry points: its pr, else its issue
 function urlOf(row: EntryRow): string | undefined {
@@ -47,7 +45,7 @@ function conditionShort(row: EntryRow): string {
   return !c ? '' : c.kind === 'release' ? `on ${c.glob}` : `on #${c.pr}`;
 }
 
-// the widths of the table's columns
+// the widths of the table's columns. agent is the marker's, 0 when no entry shown is held
 type Layout = { issue: number; title: number; pr: number; ci: number; agent: number };
 
 const MARK = 3;
@@ -56,11 +54,11 @@ const PR_W = 10;
 const CI_W = 5;
 
 // every column but the title holds its longest text whole, and the title takes what is left, down to nothing. a pane
-// narrower still cuts the row at its right edge
+// narrower still is cut at its right edge by paneRows
 function layoutOf(rows: readonly EntryRow[], names: Names, cols: number): Layout {
-  const issue = Math.max('issue'.length, ...rows.map((r) => nameOf(r, names).length));
-  const agent = Math.max('agent'.length, ...rows.map((r) => agentText(r).length));
-  const title = Math.max(0, cols - (MARK + issue + GAP + GAP + PR_W + GAP + CI_W + GAP + agent));
+  const issue = Math.max(cells('issue'), ...rows.map((r) => cells(nameOf(r, names))));
+  const agent = Math.max(0, ...rows.map((r) => cells(heldMark(r).text)));
+  const title = Math.max(0, cols - (MARK + issue + GAP + GAP + PR_W + GAP + CI_W + (agent ? GAP + agent : 0)));
   return { issue, title, pr: PR_W, ci: CI_W, agent };
 }
 
@@ -70,18 +68,37 @@ function fit(segs: Row, w: number): Row {
   let left = w;
   for (const g of segs) {
     if (left <= 0) break;
-    const t = g.text.length > left ? `${g.text.slice(0, Math.max(0, left - 1))}…` : g.text;
+    const t = clipCells(g.text, left);
     out.push({ ...g, text: t });
-    left -= t.length;
+    left -= cells(t);
   }
   return left > 0 ? [...out, { text: ' '.repeat(left) }] : out;
 }
 
+// a row on one line within `cols` columns, an ellipsis in the last where it was cut
+export function clipRow(row: Row, cols: number): Row {
+  const flat = row.map((g) => {
+    const text = g.text.replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ');
+    return text === g.text ? g : { ...g, text };
+  });
+  if (flat.reduce((n, g) => n + cells(g.text), 0) <= cols) return flat;
+  const out: Row = [];
+  let left = cols - 1;
+  for (const g of flat) {
+    if (left <= 0) break;
+    const text = cutCells(g.text, left);
+    out.push({ ...g, text });
+    if (text !== g.text) break;
+    left -= cells(text);
+  }
+  return cols > 0 ? [...out, { text: '…', dim: true }] : [];
+}
+
 // one table row: mark, issue, title, pr, ci and agent cells, its trailing padding dropped. a title with no room goes
-// with its gap
+// with its gap, and the agent column with its own when no entry shown is held
 function tableRow(l: Layout, mark: Segment, issue: Segment, title: Row, pr: Segment, ci: Segment, agent: Segment): Row {
   const gap = { text: ' '.repeat(GAP) };
-  const row: Row = [...fit([mark], MARK), ...fit([issue], l.issue), ...(l.title ? [gap, ...fit(title, l.title)] : []), gap, ...fit([pr], l.pr), gap, ...fit([ci], l.ci), gap, ...fit([agent], l.agent)];
+  const row: Row = [...fit([mark], MARK), ...fit([issue], l.issue), ...(l.title ? [gap, ...fit(title, l.title)] : []), gap, ...fit([pr], l.pr), gap, ...fit([ci], l.ci), ...(l.agent ? [gap, ...fit([agent], l.agent)] : [])];
   while (row.length && row[row.length - 1]?.text.trim() === '') row.pop();
   const last = row[row.length - 1];
   if (last) row[row.length - 1] = { ...last, text: last.text.trimEnd() };
@@ -90,12 +107,12 @@ function tableRow(l: Layout, mark: Segment, issue: Segment, title: Row, pr: Segm
 
 function headerRow(l: Layout): Row {
   const d = (text: string): Segment => ({ text, dim: true });
-  return tableRow(l, d(''), d('issue'), [d('title')], d('pr'), d('ci'), d('agent'));
+  return tableRow(l, d(''), d('issue'), [d('title')], d('pr'), d('ci'), d(''));
 }
 
 // the title cell: an issue's title or a step's text, then its note
 function titleCell(row: EntryRow, dim = false): Row {
-  const name = row.entry.issue ? row.title : (row.entry.text ?? row.entry.id);
+  const name = oneLine(row.entry.issue ? row.title : (row.entry.text ?? row.entry.id));
   return [...(row.entry.inferred ? [{ text: `${INFERRED} `, color: 'yellow' }] : []), { text: name, ...(dim ? { dim: true } : {}) }, ...(row.entry.note ? [{ text: ` · ${row.entry.note}`, dim: true }] : [])];
 }
 
@@ -106,9 +123,13 @@ function prText(row: EntryRow): string {
   return row.branch ?? conditionShort(row);
 }
 
-function agentText(row: EntryRow): string {
-  const [first, ...rest] = loopNames(row);
-  return first ? `${first}${rest.length ? ` +${rest.length}` : ''}` : '';
+// the agent column's marker: an agent holds the entry, with their count past one. held only by loops a model placed
+// there, it is led by the inferred mark. the agent list keeps who they are
+const HELD = '◆';
+function heldMark(row: EntryRow): Segment {
+  const n = row.loops.length + row.guessed.length;
+  if (!n) return { text: '' };
+  return { text: `${row.loops.length ? '' : INFERRED}${HELD}${n > 1 ? n : ''}`, color: row.loops.length ? 'cyan' : 'yellow' };
 }
 
 // an entry under way: its ci verdict marks it, and its failing jobs take one more line
@@ -117,13 +138,13 @@ function activeRows(row: EntryRow, names: Names, l: Layout): Row[] {
   const v = VERDICT[open ? row.verdict : 'none'];
   const ci = open && row.checks.length ? `${row.checks.filter((c) => isDone(c.state)).length}/${row.checks.length}` : '';
   const tone = v.color ? { color: v.color } : { dim: true };
-  const head = tableRow(l, { text: v.mark, ...tone }, { text: nameOf(row, names), bold: true }, titleCell(row), { text: prText(row), dim: true }, { text: ci, ...tone }, { text: agentText(row), color: 'cyan' });
+  const head = tableRow(l, { text: v.mark, ...tone }, { text: nameOf(row, names), bold: true }, titleCell(row), { text: prText(row), dim: true }, { text: ci, ...tone }, heldMark(row));
   const failed = row.jobs.filter((j) => isDone(j.state)).map((j) => j.name);
   return failed.length ? [linked(head, urlOf(row)), [{ text: ' '.repeat(MARK + 2) }, { text: `✗ ${failed.join(', ')}`, color: 'red' }]] : [linked(head, urlOf(row))];
 }
 
 function queuedRow(row: EntryRow, k: number, names: Names, l: Layout): Row {
-  return linked(tableRow(l, { text: String(k + 1), dim: true }, { text: nameOf(row, names), bold: row.entry.issue !== undefined }, titleCell(row), { text: row.entry.issue ? '' : conditionShort(row), dim: true }, { text: '' }, { text: agentText(row), color: 'cyan' }), urlOf(row));
+  return linked(tableRow(l, { text: String(k + 1), dim: true }, { text: nameOf(row, names), bold: row.entry.issue !== undefined }, titleCell(row), { text: row.entry.issue ? '' : conditionShort(row), dim: true }, { text: '' }, heldMark(row)), urlOf(row));
 }
 
 // a finished entry, with how long ago it finished at the end of its title
@@ -137,11 +158,11 @@ function doneRow(row: EntryRow, names: Names, now: number, l: Layout): Row {
 // a subscription: what it watches, the tags and ci it takes and until when, and the agent it delivers to
 function watchRows(subs: readonly Subscription[], names: Names): Row[] {
   const scopes = subs.map((w) => describeScope(w, names));
-  const width = Math.max(...scopes.map((x) => x.length));
+  const width = Math.max(...scopes.map(cells));
   return subs.map((w, k) => {
     const until = w.until === undefined ? '' : typeof w.until === 'string' ? `until ${w.until}` : `until ${w.until.at}`;
     const takes = [w.tags?.join(', ') ?? '', w.ci === 'none' ? '' : `ci ${w.ci}`, until].filter(Boolean).join(' · ');
-    return [{ text: '   ' }, { text: (scopes[k] ?? '').padEnd(width) }, ...(takes ? [{ text: `  ${takes}`, dim: true }] : []), ...(w.agent ? [{ text: `  ${w.agent}`, color: 'cyan' }] : [])];
+    return [{ text: '   ' }, { text: padCells(scopes[k] ?? '', width) }, ...(takes ? [{ text: `  ${takes}`, dim: true }] : []), ...(w.agent ? [{ text: `  ${w.agent}`, color: 'cyan' }] : [])];
   });
 }
 
@@ -222,8 +243,12 @@ function problemRows(p: PaneInput): Row[] {
   return out;
 }
 
-// the pane under a tab: the overview, or every entry of one section
+// the pane under a tab: the overview, or every entry of one section, each row cut at the pane's width
 export function paneRows(p: PaneInput, tab: Tab = 'all'): Row[] {
+  return tabRows(p, tab).map((row) => clipRow(row, p.cols));
+}
+
+function tabRows(p: PaneInput, tab: Tab): Row[] {
   const s = sectionsOf(p);
   const out = problemRows(p);
   if (tab === 'all') return [...out, ...overviewRows(p, s, out.length)];
@@ -332,25 +357,25 @@ function spanCell(rows: readonly EntryRow[], names: Names, n: number): string {
   const more = (k: number) => (k < items.length ? ` +${items.length - k}` : '');
   const text = (k: number) => `${lead}${items.slice(0, k).map((x) => x.text).join(', ')}${more(k)}`;
   let k = items.length;
-  while (k > 1 && text(k).length > n) k--;
-  if (text(k).length <= n || items[0]!.ref) return text(k).padEnd(n);
-  const room = n - more(1).length;
-  return room > 0 ? `${clip(`${lead}${items[0]!.text}`, room)}${more(1)}`.padEnd(n) : cell(more(1).trim(), n);
+  while (k > 1 && cells(text(k)) > n) k--;
+  if (cells(text(k)) <= n || items[0]!.ref) return padCells(text(k), n);
+  const room = n - cells(more(1));
+  return room > 0 ? padCells(`${clipCells(`${lead}${items[0]!.text}`, room)}${more(1)}`, n) : cell(more(1).trim(), n);
 }
 
 // one layout from the work of every agent row scout draws, for a top-level row of `cols` columns. the reference column
 // holds the longest reference whole; the title takes what is left, down to nothing
 export function agentLayout(all: readonly (readonly EntryRow[])[], cols: number, names: Names): AgentLayout {
   const single = all.filter((rows) => !spans(rows)).map((rows) => rows[0]!);
-  const leads = all.filter(spans).map((rows) => spanLead(rows, names).length - 1);
-  const name = Math.max(1, ...single.map((r) => refText(r, names).length), ...leads);
+  const leads = all.filter(spans).map((rows) => cells(spanLead(rows, names)) - 1);
+  const name = Math.max(1, ...single.map((r) => cells(refText(r, names))), ...leads);
   const pr = all.some((rows) => rows.length === 1 && rows[0]!.pull !== undefined);
   const room = cols - name - 1 - (pr ? AGENT_PR : 0) - TAIL;
   return { name, title: Math.max(0, room), pr, names };
 }
 
 // text cut or padded to exactly n columns
-const cell = (s: string, n: number): string => (n <= 0 ? '' : clip(s, n).padEnd(n));
+const cell = (s: string, n: number): string => (n <= 0 ? '' : padCells(clipCells(s, n), n));
 
 // an agent's row in the shared layout: what it is on and its title, its pr and ci mark, then its status, age and tokens.
 // a nested row's title is narrower by its indent, so the later columns line up with the top level's. inferred work is
@@ -362,7 +387,7 @@ export function agentRow(a: AgentRowInput, l: AgentLayout): Row {
   const tone = one?.inferred ? { dim: true } : { bold: true };
   const head: Row = spans(a.rows)
     ? [{ text: spanCell(a.rows, l.names, l.name + 1 + title), ...tone, ...link }]
-    : [{ text: refText(one!, l.names).padEnd(l.name), ...tone, ...link }, { text: title ? ` ${cell(oneLine(one!.title), title)}` : ' ', ...(one!.inferred ? { dim: true } : {}) }];
+    : [{ text: padCells(refText(one!, l.names), l.name), ...tone, ...link }, { text: title ? ` ${cell(oneLine(one!.title), title)}` : ' ', ...(one!.inferred ? { dim: true } : {}) }];
   const mid: Row = [];
   if (l.pr) {
     const p = one?.pull;

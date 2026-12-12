@@ -52,6 +52,26 @@ test('the pane draws its work and events on every surface', async ($, on) => {
   }
 });
 
+test('every pane row is one line within the pane, a linked row too', async ($, on) => {
+  engine(on);
+  const title = 'a title long enough to run far past any narrow pane it could be drawn in';
+  on('state.get', (_, e) => {
+    if (e.key === 'queue') return { value: { value: { shape: 'queue-1', value: [{ id: 'q1', issue: { repo: 'o/r', number: 7 }, title, source: 'queue', addedAt: 0, startedAt: 0 }] }, version: 1 } };
+    return { value: { value: undefined, version: 0 } };
+  });
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true });
+  for (const cols of [20, 40]) {
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal', props: { ...PANE.props, bodyColumns: cols } });
+    const rows = await ui.findAll({ type: 'Button', text: /r#7/ });
+    expect(rows.length).toBeGreaterThan(0);
+    for (const row of rows) {
+      expect(row.text.length).toBeLessThanOrEqual(cols);
+      expect((row.children[0] as { type: string; props: { wrap?: string } }).props.wrap).toBe('truncate-end');
+    }
+    await ui.unmount();
+  }
+});
+
 test('the tools an agent reaches for first are in its own tool list, not behind ToolSearch', async ($, on) => {
   const placed = new Map<string, unknown>();
   engine(on, placed);
