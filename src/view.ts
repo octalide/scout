@@ -45,7 +45,7 @@ function conditionShort(row: EntryRow): string {
   return !c ? '' : c.kind === 'release' ? `on ${c.glob}` : `on #${c.pr}`;
 }
 
-// the widths of the table's columns. agent is the marker's, 0 when no entry shown is held
+// the widths of the table's columns. agent holds its header and the widest marker, 0 when no entry shown is held
 type Layout = { issue: number; title: number; pr: number; ci: number; agent: number };
 
 const MARK = 3;
@@ -57,7 +57,8 @@ const CI_W = 5;
 // narrower still is cut at its right edge by paneRows
 function layoutOf(rows: readonly EntryRow[], names: Names, cols: number): Layout {
   const issue = Math.max(cells('issue'), ...rows.map((r) => cells(nameOf(r, names))));
-  const agent = Math.max(0, ...rows.map((r) => cells(heldMark(r).text)));
+  const marks = rows.map((r) => cells(heldMark(r).text));
+  const agent = marks.some(Boolean) ? Math.max(cells('agent'), ...marks) : 0;
   const title = Math.max(0, cols - (MARK + issue + GAP + GAP + PR_W + GAP + CI_W + (agent ? GAP + agent : 0)));
   return { issue, title, pr: PR_W, ci: CI_W, agent };
 }
@@ -107,7 +108,7 @@ function tableRow(l: Layout, mark: Segment, issue: Segment, title: Row, pr: Segm
 
 function headerRow(l: Layout): Row {
   const d = (text: string): Segment => ({ text, dim: true });
-  return tableRow(l, d(''), d('issue'), [d('title')], d('pr'), d('ci'), d(''));
+  return tableRow(l, d(''), d('issue'), [d('title')], d('pr'), d('ci'), d('agent'));
 }
 
 // the title cell: an issue's title or a step's text, then its note

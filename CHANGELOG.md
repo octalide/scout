@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.6
+
+- The pane's agent column has its `agent` header again, placed and styled as the other column headers, and the column is sized to fit both the header and the widest marker. It still shows only when an entry shown is held, and the title still gives way first (#56).
+
 ## 0.6.5
 
 - The pane's agent column is a marker, `◆`, that an agent holds the entry, with the count past one (`◆3`) and led by `~` when only an inferred loop holds it. The agent list keeps who they are, so an unnamed agent's whole description no longer fills the column.
