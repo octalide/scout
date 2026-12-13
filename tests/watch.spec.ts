@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { parseScope } from '../src/scope.ts';
-import { endedBy, globMatch, matches, retiredBy } from '../src/watch.ts';
+import { endedBy, globMatch, matches, retiredBy, unreachable } from '../src/watch.ts';
 import type { ScoutEvent, Subscription } from '../src/types.ts';
 import { forge, pull, run } from './fixtures.ts';
 
@@ -65,5 +65,23 @@ describe('endedBy', () => {
     expect(endedBy(sub({ scope: { kind: 'pr', number: 101 }, until: 'settled' }), f)).toMatch(/merged/);
     expect(endedBy(sub({ scope: { kind: 'run', id: 5 }, until: 'settled' }), f)).toMatch(/completed success/);
     expect(endedBy(sub({ scope: { kind: 'pr', number: 101 } }), f)).toBeUndefined();
+  });
+});
+
+describe('unreachable', () => {
+  it('drops every watch of an agent stopped or no longer listed, and the open follows of one that ended', () => {
+    const pr = { kind: 'pr', number: 14 } as const;
+    const subs = [
+      sub({ id: 'killed', agent: 'A', scope: pr, until: 'settled' }),
+      sub({ id: 'unlisted', agent: 'D', scope: pr, until: 'settled' }),
+      sub({ id: 'done-wait', agent: 'B', scope: pr, until: 'settled' }),
+      sub({ id: 'done-tag', agent: 'B', scope: { kind: 'tag', glob: 'v8.6.0' } }),
+      sub({ id: 'done-repo', agent: 'B' }),
+      sub({ id: 'failed-glob', agent: 'C', scope: { kind: 'tag', glob: 'v8.*' } }),
+      sub({ id: 'running-repo', agent: 'E' }),
+      sub({ id: 'main' }),
+    ];
+    const statuses = new Map([['A', 'killed'], ['B', 'completed'], ['C', 'failed'], ['E', 'running']]);
+    expect(unreachable(subs, statuses).map((s) => s.id)).toEqual(['killed', 'unlisted', 'done-repo', 'failed-glob']);
   });
 });

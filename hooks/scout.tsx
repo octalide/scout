@@ -10,7 +10,7 @@ import { agentLayout, agentRow, ansi, clipRow, paneRows, type Row, statusText, t
 import { agentRows, applyChanges, pinnedOf, reconcile, reposOf, rowsOf, sessionRepos, settled, workOf } from '../src/queue.ts';
 import type { Entry, Forge, Guess, Letter, RepoName, ScoutEvent, Spends, Subscription, Tracker } from '../src/types.ts';
 import { choicesOf, MAIN, MAX_TOKENS, MESSAGES_FIRST, MODEL, NO_SPENDS, parseReply, promptOf, showsWork, SYSTEM, spent, TIMEOUT_MS, TRACK_EVERY, total, transcriptLines } from '../src/infer.ts';
-import { endedBy, expired, matches, retiredBy } from '../src/watch.ts';
+import { endedBy, expired, matches, retiredBy, unreachable } from '../src/watch.ts';
 import { afterPoll, pollProblems, type Schedule } from '../src/schedule.ts';
 import { loopName, workTag } from '../src/format.ts';
 import { isLive, loopKey, markInherited, refsIn, type Seat } from '../src/work.ts';
@@ -167,6 +167,19 @@ async function deliver(r: Runtime, events: readonly ScoutEvent[], subs: readonly
   return keep;
 }
 
+// the subscriptions left once those no agent should hear go: every one of an agent stopped or no longer listed, and the
+// open follows of one that ended, with the letters waiting for a gone agent. the seats were just read from the agent list
+async function dropUnreachable($: $, r: Runtime, subs: Subscription[]): Promise<Subscription[]> {
+  const statuses = new Map(r.seats.flatMap((s) => (s.loop.id !== undefined ? [[s.loop.id, s.loop.status] as const] : [])));
+  const gone = unreachable(subs, statuses);
+  if (!gone.length) return subs;
+  const ids = new Set(gone.map((s) => s.id));
+  await update($, subsAtom, (cur) => cur.filter((s) => !ids.has(s.id)), { lasts: 'transcript' });
+  for (const agent of new Set(gone.map((s) => s.agent!))) if ((statuses.get(agent) ?? 'killed') === 'killed') await r.mailbox.forget(agent);
+  $.ui.log(`scout: dropped ${gone.map((s) => s.id).join(', ')}, whose agents ended, were stopped or are gone`, { to: 'debug' });
+  return subs.filter((s) => !ids.has(s.id));
+}
+
 // the repository of the main loop's checkout
 const homeOf = (seats: readonly Seat[]): RepoName | undefined => seats.find((s) => s.loop.id === undefined)?.repo;
 
@@ -286,7 +299,7 @@ async function tick($: $, r: Runtime): Promise<void> {
     const moved = JSON.stringify(seats) !== JSON.stringify(r.seats);
     r.seats = seats;
     const queue = await read($, queueAtom);
-    const subs = await read($, subsAtom);
+    const subs = await dropUnreachable($, r, await read($, subsAtom));
     const repos = reposOf(queue, subs.map((s) => s.repo), r.seats);
     let polled = r.pending.length > 0;
     for (const repo of repos) {
