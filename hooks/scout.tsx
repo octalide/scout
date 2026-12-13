@@ -151,13 +151,17 @@ async function pollRepo($: $, r: Runtime, repo: RepoName, pinned: number[], now:
 // course, expired, or whose end the forge already shows goes, the last told to its loop as one line
 async function deliver(r: Runtime, events: readonly ScoutEvent[], subs: readonly Subscription[], now: number, names: Names): Promise<Subscription[]> {
   const keep: Subscription[] = [];
+  const told = new Set<string>();
   for (const s of subs) {
     const f = r.forges.get(s.repo);
     const lasting = new Set([...(f ? [f.defaultBranch] : []), ...LASTING]);
     let done = false;
     for (const e of events) {
       if (!matches(e, s, lasting)) continue;
-      await r.mailbox.receive(e, s.agent);
+      // two subscriptions of one loop that both take an event tell it once
+      const key = `${s.agent ?? ''}\n${e.id}`;
+      if (!told.has(key)) await r.mailbox.receive(e, s.agent);
+      told.add(key);
       if (retiredBy(e, s)) done = true;
     }
     const ended = done || expired(s, now) ? undefined : endedBy(s, f);
@@ -514,7 +518,7 @@ export const register: Register = (on, options) => {
   on('turn.complete', async ($, e, next) => {
     const out = await next(e);
     if (rt) {
-      if (e.agentId === undefined) await rt.mailbox.turnEnded();
+      if (e.agentId === undefined) await rt.mailbox.turnEnded(e.isAborted);
       else await rt.mailbox.agentEnded(e.agentId);
       if (rt.infer || rt.track) void follow($, rt, e.agentId ?? MAIN);
     }

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.13
+
+- An event delivered into a main-loop turn the person interrupts is told again on the next turn. A turn interrupted and then edited is rewound out of the conversation, and the events that rode its tool calls or its prompt went with it: a watch missed a merge it had delivered 23 seconds after it happened. The main loop's events are now held until the turn that carried them ends with an answer, and an aborted turn's events wait for the next turn without starting one over the interrupt. An event two subscriptions of one loop take is told once, where a repository watch and a PR watch each told the same merge (#70).
+
 ## 0.6.12
 
 - A step under way for over an hour with no condition and no loop on it, live or inferred, shows as stale: marked `?` with `stale` in the pane's CI column, counted in the NOW heading, and flagged in `view queue`. Only a queue call finishes such a step, and two release steps stayed under way for ten hours after their work ended with nothing pointing at them. Inference still never finishes a step (#64).

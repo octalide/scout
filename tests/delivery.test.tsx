@@ -127,6 +127,46 @@ test('a verdict for an agent still running rides its next tool call, and no mess
   expect(out.sent).toEqual([]);
 });
 
+test('a verdict that rode a main-loop turn the person interrupted rides the next turn again', async ($, on) => {
+  const clock = mock.clock(on, { now: T0 });
+  const { world, out } = engine(on, []);
+  on('turn.start', (_, e) => ({ turnId: e.turnId }));
+  on('turn.complete', () => ({ text: '' }));
+  world.pulls = [{ number: 101, title: 'fix', checks: [{ name: 'test', status: 'IN_PROGRESS', conclusion: null }] }];
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true });
+  await clock.settle();
+  await $.tool.call(watch());
+  await $.turn.start({ text: '', turnId: 't1' });
+  settle(world, 'SUCCESS');
+  await clock.advance(30_000);
+  const first = await $.tool.call({ tool: 'mcp__scout__view', what: 'rates' });
+  expect(JSON.stringify(first)).toMatch(/ci settled success: pr #101/);
+  await $.turn.complete({ answer: '', durationMs: 1, isAborted: true, turnId: 't1', reason: 'aborted' });
+  await clock.advance(30_000);
+  expect(out.submitted).toEqual([]);
+  await $.turn.start({ text: '', turnId: 't2' });
+  const again = await $.tool.call({ tool: 'mcp__scout__view', what: 'rates' });
+  expect(JSON.stringify(again)).toMatch(/ci settled success: pr #101/);
+  await $.turn.complete({ answer: 'done', durationMs: 1, isAborted: false, turnId: 't2', reason: 'answer' });
+  await clock.advance(30_000);
+  expect(out.submitted).toEqual([]);
+});
+
+test('an event two watches of one loop take is told once', async ($, on) => {
+  const clock = mock.clock(on, { now: T0 });
+  const agents = [{ id: 'A', status: 'running' }];
+  const { world, out } = engine(on, agents);
+  world.pulls = [{ number: 101, title: 'fix', checks: [{ name: 'test', status: 'IN_PROGRESS', conclusion: null }] }];
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true });
+  await clock.settle();
+  await $.tool.call(watch('A'));
+  await $.tool.call({ tool: 'mcp__scout__watch', action: 'subscribe', scope: 'repo', ci: 'settled', until: 'settled', repo: 'o/r', agentId: 'A' });
+  agents[0]!.status = 'completed';
+  settle(world, 'FAILURE');
+  await clock.advance(30_000);
+  expect(out.sent.length).toBe(1);
+});
+
 const row = (id: string, over: Record<string, unknown> = {}) => ({ component: 'AgentRow', props: { id, description: '', status: 'running', type: 'general-purpose', kind: 'local_agent', taskStatus: 'running', label: 'reading files', startTime: T0 - 12 * 60_000, tokenCount: 48_200, tokenSamples: [], cwd: '/w/a', rowIds: ['A', 'B'], isHidden: false, columns: 80, ...over } }) as never;
 const plain = (s: string | undefined) => s?.replace(/\x1b\]8;;[^\x1b]*\x1b\\/g, '').replace(/\x1b\[[\d;]*m/g, '');
 
