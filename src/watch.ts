@@ -58,7 +58,8 @@ function ciTaken(e: ScoutEvent, s: Subscription, lasting: ReadonlySet<string>): 
 
 export function matches(e: ScoutEvent, s: Subscription, lasting: ReadonlySet<string> = new Set()): boolean {
   if (!inScope(e, s)) return false;
-  if (e.author?.bot && !s.bots) return false;
+  // ci publishes almost every release, so a release is never held back as a bot's
+  if (e.author?.bot && !s.bots && e.kind !== 'release') return false;
   if (e.kind === 'ci') {
     // ci on a head other than the one the subscriber named is not the verdict it waits on
     if (s.sha && e.sha && !e.sha.startsWith(s.sha)) return false;

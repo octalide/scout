@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.11
+
+- A release that CI publishes is delivered to `release`, `tag <glob>` and whole-repository watches. CD runs publish as `github-actions[bot]`, and the bot filter dropped every one of them unless the watch set `bots`, so watches missed releases the feed showed. A release is no longer held back as a bot's event. The filter still holds back a bot's comments, reviews, and the issues and PRs it opens (#63).
+
 ## 0.6.10
 
 - A subagent's subscriptions go once the agent is stopped (`killed`) or the engine no longer lists it, along with the events still waiting for it. An agent that ended its turn, `completed` or `failed`, keeps what it waits on, since a message resumes it under the same id: a subscription with an `until`, or one on a single PR, issue, run or tag. Its open follows (a whole repository, its releases, a branch or a tag glob) go. Before, a subagent's subscriptions went only when a message to it was refused, which needs a matching event, so watches of finished lanes piled up (#62).

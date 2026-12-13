@@ -257,7 +257,7 @@ const watch: Tool = {
       repo: repoProp,
       ci: { type: 'string', enum: CI },
       tags: { type: 'array', items: { type: 'string' }, description: 'item events to take: opened, closed, reopened, merged, ready, draft, comment, review, pushed, edited, labeled, published, prerelease' },
-      bots: { type: 'boolean', description: 'take events from bot accounts too' },
+      bots: { type: 'boolean', description: 'take events from bot accounts too; a release is taken either way' },
       until: { type: 'string', description: 'settled, merged, closed or an ISO time' },
       sha: { type: 'string', description: 'pr scope: the head you pushed, so a verdict on another head is not taken for yours' },
       id: { type: 'string', description: 'unsubscribe: the subscription id' },
