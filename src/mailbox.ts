@@ -96,6 +96,14 @@ export class Mailbox {
     if (this.waiting.some((l) => l.agent === agent)) await this.flush(agent);
   }
 
+  // an agent nothing will deliver to any more: what waits for it goes, untold
+  async forget(agent: string): Promise<void> {
+    if (!this.waiting.some((l) => l.agent === agent)) return;
+    this.take(agent);
+    this.disarm(agent);
+    await this.host.save(this.waiting);
+  }
+
   pending(): number {
     return this.waiting.length;
   }

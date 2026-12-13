@@ -102,3 +102,23 @@ export function endedBy(s: Subscription, forge: Forge | undefined): string | und
   }
   return undefined;
 }
+
+// whether a subscription waits on something that ends: it has an until, or names one pr, issue, run or tag. a whole
+// repository, its releases, a branch or a tag glob is a follow no event finishes
+export function bounded(s: Subscription): boolean {
+  if (s.until !== undefined) return true;
+  const sc = s.scope;
+  return sc.kind === 'pr' || sc.kind === 'issue' || sc.kind === 'run' || (sc.kind === 'tag' && !/[*?]/.test(sc.glob));
+}
+
+// the subscriptions whose agent nothing should deliver to any more. a stopped (killed) agent, or one the engine no longer
+// lists, loses them all. one that ended its turn (completed, failed) keeps what it waits on, since a message resumes
+// it under the same id and that is how an agent waits on ci, and loses its open follows, which would resume a finished
+// agent at every event. statuses: agent id -> status, for every agent the engine lists
+export function unreachable(subs: readonly Subscription[], statuses: ReadonlyMap<string, string>): Subscription[] {
+  return subs.filter((s) => {
+    if (s.agent === undefined) return false;
+    const status = statuses.get(s.agent) ?? 'killed';
+    return status === 'killed' || ((status === 'completed' || status === 'failed') && !bounded(s));
+  });
+}

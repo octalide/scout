@@ -74,6 +74,29 @@ test('a settled verdict reaches the agent that waited on it, which has ended its
   expect(JSON.stringify(list)).toMatch(/no subscriptions/);
 });
 
+test('a watch goes with its agent once the agent is stopped or gone, and a completed agent keeps only what it waits on', async ($, on) => {
+  const clock = mock.clock(on, { now: T0 });
+  const agents = [{ id: 'A', status: 'running' }, { id: 'B', status: 'running' }, { id: 'C', status: 'running' }];
+  const { world, out } = engine(on, agents);
+  world.pulls = [{ number: 101, title: 'fix', checks: [{ name: 'test', status: 'IN_PROGRESS', conclusion: null }] }];
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true });
+  await clock.settle();
+  for (const id of ['A', 'B', 'C']) await $.tool.call(watch(id));
+  await $.tool.call({ tool: 'mcp__scout__watch', action: 'subscribe', scope: 'release', repo: 'o/r', agentId: 'B' });
+  agents[0]!.status = 'killed';
+  agents[1]!.status = 'completed';
+  agents.splice(2, 1);
+  await clock.advance(10_000);
+  const list = JSON.stringify(await $.tool.call({ tool: 'mcp__scout__watch', action: 'list' }));
+  expect(list).toMatch(/pr #101 .*to agent B/);
+  expect(list).not.toMatch(/releases/);
+  expect(list).not.toMatch(/to agent [AC]/);
+  settle(world, 'FAILURE');
+  await clock.advance(30_000);
+  expect(out.sent.map((m) => m.to)).toEqual(['B']);
+  expect(out.submitted).toEqual([]);
+});
+
 test('a settled verdict for the idle main loop starts a turn', async ($, on) => {
   const clock = mock.clock(on, { now: T0 });
   const { world, out } = engine(on, []);

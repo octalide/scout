@@ -50,6 +50,8 @@ watch subscribe, scope "pr 14", until "settled", sha <the head you pushed>
 
 then end the turn. A subscription made after the head already settled answers at once instead.
 
+A subagent's subscriptions go with it once it is stopped or the engine no longer lists it, and whatever waits for it goes too. An agent that ended its turn keeps what it waits on, since a message resumes it under the same id: a subscription with an `until`, or one on a single PR, issue, run or tag. Its open follows (a whole repository, its releases, a branch or a tag glob) go, since they would resume a finished agent at every event.
+
 Subscriptions, the queue and the last state of every repository are kept in session state. A plugin reload or a resumed conversation goes on where it was, and a verdict that landed in between is still delivered.
 
 ## Tools

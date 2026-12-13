@@ -75,6 +75,16 @@ describe('mailbox', () => {
     expect(h.out.orphaned).toEqual(['A']);
   });
 
+  it('forgets what waits for an agent nothing will deliver to, its timer with it', async () => {
+    const h = harness({ A: 'running', B: 'running' });
+    await h.box.receive(h.ev('e1'), 'A');
+    await h.box.receive(h.ev('e2'), 'B');
+    await h.box.forget('A');
+    expect(h.out.saved.at(-1)?.map((l) => l.agent)).toEqual(['B']);
+    expect(h.out.timers.length).toBe(1);
+    expect(await h.box.attach('A')).toBeUndefined();
+  });
+
   it('keeps one letter per event and loop, and saves what waits', async () => {
     const h = harness({ A: 'running' });
     await h.box.receive(h.ev('e1'), 'A');
