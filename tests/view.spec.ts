@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { rowsOf } from '../src/queue.ts';
 import { agentLayout, agentRow, ansi, paneRows, statusText, type Tab, tabCounts, tabTitle } from '../src/view.ts';
-import { cells, workTag } from '../src/format.ts';
+import { cells, entryLine, workTag } from '../src/format.ts';
 import type { Entry, Subscription } from '../src/types.ts';
 import { namesOf } from '../src/repo.ts';
 import { check, forge, issue, pull, run, T0 } from './fixtures.ts';
@@ -301,5 +301,25 @@ describe('issue 56', () => {
 
   it('leaves the column and its header out when no entry shown is held', () => {
     expect(draw(0)[0]).toMatch(/ {2}pr {10}ci$/);
+  });
+});
+
+describe('issue 64', () => {
+  const f = forge();
+  const steps = [
+    entry('q1', { text: 'cut the 8.6.0 release', startedAt: T0 - 2 * 3600_000 }),
+    entry('q2', { text: 'bump the pin', startedAt: T0 - 2 * 3600_000, when: { kind: 'merged', repo: 'o/r', pr: 14 } }),
+    entry('q3', { text: 'write the notes', startedAt: T0 - 10 * 60_000 }),
+    entry('q4', { text: 'held by an agent', startedAt: T0 - 2 * 3600_000, agents: ['a'] }),
+  ];
+  const seats = [{ cwd: '/w/a', repo: 'o/r' as const, branch: 'main', loop: { id: 'a', description: 'agent a', status: 'running' } }];
+  const rows = rowsOf(steps, new Map([['o/r', f]]), seats, []);
+
+  it('marks a step under way past the threshold with no condition and nothing on it as stale, in the pane and view queue', () => {
+    const out = paneRows({ names: N, rows, feed: [], now: T0, height: 40, cols: 80 }, 'now').map(text);
+    expect(tabTitle({ names: N, rows, feed: [], now: T0, height: 40, cols: 80 }, 'now').map((g) => g.text).join('')).toBe('NOW  4 under way · 1 stale');
+    expect(out.filter((r) => /stale/.test(r))).toEqual([expect.stringMatching(/^\?  step +cut the 8\.6\.0 release +stale/)]);
+    const lines = rows.map((r) => entryLine(r, T0, N));
+    expect(lines.map((l) => /stale/.test(l))).toEqual([true, false, false, false]);
   });
 });

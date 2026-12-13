@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.12
+
+- A step under way for over an hour with no condition and no loop on it, live or inferred, shows as stale: marked `?` with `stale` in the pane's CI column, counted in the NOW heading, and flagged in `view queue`. Only a queue call finishes such a step, and two release steps stayed under way for ten hours after their work ended with nothing pointing at them. Inference still never finishes a step (#64).
+
 ## 0.6.11
 
 - A release that CI publishes is delivered to `release`, `tag <glob>` and whole-repository watches. CD runs publish as `github-actions[bot]`, and the bot filter dropped every one of them unless the watch set `bots`, so watches missed releases the feed showed. A release is no longer held back as a bot's event. The filter still holds back a bot's comments, reviews, and the issues and PRs it opens (#63).

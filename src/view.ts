@@ -2,7 +2,7 @@ import { isDone } from './checks.ts';
 import { ago, cells, clipCells, cutCells, INFERRED, oneLine, padCells, tokens } from './format.ts';
 import { describeScope } from './scope.ts';
 import type { ScoutEvent, Spend, Subscription, Verdict } from './types.ts';
-import { type EntryRow, heldLabel } from './queue.ts';
+import { type EntryRow, heldLabel, isStale } from './queue.ts';
 import { type Names, refName } from './repo.ts';
 
 // one run of text in a row, as the pane draws it; a row holding a `url` copies it when pressed, one holding `to`
@@ -133,11 +133,15 @@ function heldMark(row: EntryRow): Segment {
   return { text: `${row.loops.length ? '' : INFERRED}${HELD}${n > 1 ? n : ''}`, color: row.loops.length ? 'cyan' : 'yellow' };
 }
 
-// an entry under way: its ci verdict marks it, and its failing jobs take one more line
-function activeRows(row: EntryRow, names: Names, l: Layout): Row[] {
+// a step under way that nothing will finish on its own, idle past the threshold
+const STALE = { mark: '?', color: 'yellow' };
+
+// an entry under way: its ci verdict marks it, or a stale step's mark, and its failing jobs take one more line
+function activeRows(row: EntryRow, names: Names, l: Layout, now: number): Row[] {
   const open = row.pull?.state === 'open';
-  const v = VERDICT[open ? row.verdict : 'none'];
-  const ci = open && row.checks.length ? `${row.checks.filter((c) => isDone(c.state)).length}/${row.checks.length}` : '';
+  const stale = isStale(row, now);
+  const v = stale ? STALE : VERDICT[open ? row.verdict : 'none'];
+  const ci = stale ? 'stale' : open && row.checks.length ? `${row.checks.filter((c) => isDone(c.state)).length}/${row.checks.length}` : '';
   const tone = v.color ? { color: v.color } : { dim: true };
   const head = tableRow(l, { text: v.mark, ...tone }, { text: nameOf(row, names), bold: true }, titleCell(row), { text: prText(row), dim: true }, { text: ci, ...tone }, heldMark(row));
   const failed = row.jobs.filter((j) => isDone(j.state)).map((j) => j.name);
@@ -214,13 +218,15 @@ export function tabCounts(p: PaneInput): Record<Exclude<Tab, 'all'>, number> {
 // a section heading that switches to the section's tab, marked when the overview shows only part of it
 const heading = (name: string, to: Tab, extra: Row = [], cut = false): Row => [{ text: name, bold: true, to }, ...extra, ...(cut ? [{ text: ' ›', dim: true }] : [])];
 
-function nowHeading(active: readonly EntryRow[]): Row {
+function nowHeading(active: readonly EntryRow[], now: number): Row {
+  const stale = active.filter((r) => isStale(r, now)).length;
   const failing = active.filter((r) => r.pull?.state === 'open' && r.verdict === 'failure').length;
   const running = active.filter((r) => r.pull?.state === 'open' && r.verdict === 'pending').length;
   return heading('NOW', 'now', [
     { text: `  ${active.length} under way`, dim: true },
     ...(running ? [{ text: ` · ${running} ci running`, color: 'yellow' }] : []),
     ...(failing ? [{ text: ` · ${failing} failing`, color: 'red' }] : []),
+    ...(stale ? [{ text: ` · ${stale} stale`, color: 'yellow' }] : []),
   ]);
 }
 
@@ -233,7 +239,7 @@ export function tabTitle(p: PaneInput, tab: Tab): Row {
     case 'all':
       return [{ text: 'ALL', bold: true }, dim(`  ${n.done} done · ${n.now} now · ${n.next} next · ${n.watching} watching · ${n.events} events`)];
     case 'now':
-      return nowHeading(s.active).map(({ to: _, ...g }) => g);
+      return nowHeading(s.active, p.now).map(({ to: _, ...g }) => g);
     case 'done':
     case 'events':
       return [{ text: tab.toUpperCase(), bold: true }, dim(`  ${n[tab]}${n[tab] ? ', newest first' : ''}`)];
@@ -269,7 +275,7 @@ function tabRows(p: PaneInput, tab: Tab): Row[] {
     case 'now': {
       if (!s.active.length) return [...out, [{ text: 'nothing under way', dim: true }]];
       const l = layoutOf(s.active, s.names, p.cols);
-      return [...out, headerRow(l), ...s.active.flatMap((r) => activeRows(r, s.names, l))];
+      return [...out, headerRow(l), ...s.active.flatMap((r) => activeRows(r, s.names, l, p.now))];
     }
     case 'next': {
       if (!s.queued.length) return [...out, [{ text: 'nothing waiting', dim: true }]];
@@ -295,10 +301,10 @@ function overviewRows(p: PaneInput, s: Sections, above: number): Row[] {
     for (const r of shown) out.push(doneRow(r, names, p.now, l));
     out.push([]);
   }
-  out.push(nowHeading(active));
+  out.push(nowHeading(active, p.now));
   if (!active.length) out.push([{ text: 'nothing under way', dim: true }]);
   else if (!done.length) out.push(headerRow(l));
-  for (const r of active) out.push(...activeRows(r, names, l));
+  for (const r of active) out.push(...activeRows(r, names, l, p.now));
   if (queued.length) {
     out.push([], heading('NEXT', 'next', [{ text: `  ${queued.length}`, dim: true }], queued.length > NEXT_SHOWN));
     if (!done.length && !active.length) out.push(headerRow(l));
