@@ -475,6 +475,16 @@ export function rowOf(entry: Entry, forges: ReadonlyMap<RepoName, Forge>, seats:
   };
 }
 
+// how long a step with no condition stays under way with nothing on it before it reads as stale
+export const STALE_MS = 60 * 60_000;
+
+// a step under way that nothing will finish on its own: no condition, no loop on it, live or inferred, and started
+// over STALE_MS ago. only a queue call ends one, so it is shown for someone to mark done or give a condition
+export function isStale(row: EntryRow, now: number): boolean {
+  const e = row.entry;
+  return row.state === 'active' && !e.issue && !e.when && !row.loops.length && !row.guessed.length && now - (e.startedAt ?? now) > STALE_MS;
+}
+
 export function rowsOf(queue: readonly Entry[], forges: ReadonlyMap<RepoName, Forge>, seats: readonly Seat[], feed: readonly ScoutEvent[], guesses: Guesses = {}): EntryRow[] {
   return queue.map((e) => rowOf(e, forges, seats, feed, queue, guesses));
 }
