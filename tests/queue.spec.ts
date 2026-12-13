@@ -387,7 +387,7 @@ describe('issue 60', () => {
   const closed = (id: string, n: number, over: Partial<Entry> = {}) => entry(id, { issue: { repo: 'o/r', number: n }, startedAt: T0, doneAt: T0 + 1000, doneBy: 'closed', ...over });
 
   it('puts an entry its closing finished back when the issue reopens, under way only while a live agent holds it', () => {
-    const f = forge({ issues: [issue(1), issue(2), issue(3), issue(4, { state: 'closed', closedAt: iso(T0 + 1000) }), issue(5)] });
+    const f = forge({ issues: [issue(1), issue(2), issue(3), issue(4, { state: 'closed', closedAt: iso(T0 + 1000) }), issue(5), issue(9), issue(10)] });
     const q = [
       closed('q1', 1),
       closed('q2', 2, { agents: ['a'] }),
@@ -395,8 +395,10 @@ describe('issue 60', () => {
       closed('q4', 4),
       closed('q5', 5, { doneBy: 'marked' }),
       closed('q6', 6),
+      closed('q7', 9, { agents: ['b'] }),
+      entry('q8', { issue: { repo: 'o/r', number: 10 }, startedAt: T0, agents: ['b'] }),
     ];
-    const out = reconcile(q, [seat('main', agent('a'))], forges(f), T0 + 9000);
+    const out = reconcile(q, [seat('main', agent('a')), seat('main', agent('b'))], forges(f), T0 + 9000);
     expect(out.map((e) => [e.id, stateOf(e), e.doneBy, e.agents])).toEqual([
       ['q1', 'queued', undefined, undefined],
       ['q2', 'active', undefined, ['a']],
@@ -404,6 +406,8 @@ describe('issue 60', () => {
       ['q4', 'done', 'closed', undefined],
       ['q5', 'done', 'marked', undefined],
       ['q6', 'done', 'closed', undefined],
+      ['q7', 'queued', undefined, undefined],
+      ['q8', 'active', undefined, ['b']],
     ]);
   });
 

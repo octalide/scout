@@ -309,7 +309,7 @@ function finished(e: Entry, forges: ReadonlyMap<RepoName, Forge>): Pick<Entry, '
 }
 
 // an entry its issue's closing finished, open again once the forge reads that issue reopened: under way while a live
-// agent it was given still holds it, else waiting, for a loop on its branch or named for it to start again. one marked
+// agent it was given holds nothing newer, else waiting, for a loop on its branch or named for it to start again. one marked
 // done by a queue call stays done, and so does one whose issue another open entry, or a later finished one, holds
 function reopened(e: Entry, queue: readonly Entry[], forges: ReadonlyMap<RepoName, Forge>, live: ReadonlySet<string>): Entry {
   const i = e.issue;
@@ -317,7 +317,8 @@ function reopened(e: Entry, queue: readonly Entry[], forges: ReadonlyMap<RepoNam
   const later = (o: Entry) => stateOf(o) !== 'done' || (o.doneAt ?? 0) > (e.doneAt ?? 0);
   if (queue.some((o) => o !== e && o.issue?.repo === i.repo && o.issue.number === i.number && later(o))) return e;
   const { doneAt: _d, doneBy: _b, startedAt, agents, ...rest } = e;
-  const held = (agents ?? []).filter((a) => live.has(a));
+  // an agent holds one entry at most: one given other work since does not take this back
+  const held = (agents ?? []).filter((a) => live.has(a) && !queue.some((o) => o !== e && stateOf(o) !== 'done' && o.agents?.includes(a)));
   return held.length && startedAt !== undefined ? { ...rest, startedAt, agents: held } : rest;
 }
 

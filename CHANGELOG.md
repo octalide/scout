@@ -2,7 +2,7 @@
 
 ## 0.6.8
 
-- An entry its issue's closing finished comes back when the issue reopens. It returns to waiting, or stays under way while a live agent it was given still holds it, and a loop on its branch or named for it starts it again. mach#5351, closed by a wrong `Closes` and reopened, stayed done until a manual `undo`. An entry a queue call marked done stays done, and so does one whose issue another open entry, or a later finished one, already holds (#60).
+- An entry its issue's closing finished comes back when the issue reopens. It returns to waiting, or stays under way while a live agent it was given holds nothing newer, and a loop on its branch or named for it starts it again. mach#5351, closed by a wrong `Closes` and reopened, stayed done until a manual `undo`. An entry a queue call marked done stays done, and so does one whose issue another open entry, or a later finished one, already holds (#60).
 
 ## 0.6.7
 
