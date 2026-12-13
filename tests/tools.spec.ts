@@ -133,3 +133,14 @@ describe('issue 50', () => {
     expect(await tool('view').run(e, { what: 'queue' }, undefined)).toMatch(/^now:\nq1 r#3 issue 3\n/);
   });
 });
+
+describe('issue 61', () => {
+  it('marks a queue start under a parked label so it sticks, and undo clears the mark', async () => {
+    const { e, state } = env(forge({ issues: [issue(1, { labels: ['parked'] }), issue(2)] }));
+    state.queue = [{ id: 'q1', issue: { repo: 'o/r', number: 1 }, source: 'queue', addedAt: T0 }, { id: 'q2', issue: { repo: 'o/r', number: 2 }, source: 'queue', addedAt: T0 }];
+    await tool('queue').run(e, { action: 'start', items: ['q1', 'q2'] }, undefined);
+    expect(state.queue.map((x) => [x.id, x.startedAt, x.held])).toEqual([['q1', T0, 'parked'], ['q2', T0, undefined]]);
+    await tool('queue').run(e, { action: 'undo', items: ['q1'] }, undefined);
+    expect(state.queue[0]?.held).toBeUndefined();
+  });
+});

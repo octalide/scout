@@ -418,3 +418,48 @@ describe('issue 60', () => {
     expect(out.map((e) => [e.id, stateOf(e)])).toEqual([['q1', 'active'], ['q2', 'done'], ['q3', 'queued']]);
   });
 });
+
+describe('issue 61', () => {
+  const on = (id: string, n: number, over: Partial<Entry> = {}) => entry(id, { issue: { repo: 'o/r', number: n }, startedAt: T0, ...over });
+
+  it('sends an under-way entry no live loop works on back to waiting when its issue is parked or blocked', () => {
+    const f = forge({ issues: [issue(1, { labels: ['parked'] }), issue(2, { labels: ['blocked'] }), issue(3, { labels: ['parked'] }), issue(4)] });
+    const q = [on('q1', 1, { agents: ['gone'] }), on('q2', 2), on('q3', 3), on('q4', 4)];
+    const out = reconcile(q, [seat('fix/3', agent('a'))], forges(f), T0 + 9000);
+    expect(out.map((e) => [e.id, stateOf(e), e.held, e.agents])).toEqual([
+      ['q1', 'queued', undefined, undefined],
+      ['q2', 'queued', undefined, undefined],
+      ['q3', 'active', undefined, undefined],
+      ['q4', 'active', undefined, undefined],
+    ]);
+    // the loop on its branch ends: the entry it kept under way goes back too
+    const after = reconcile(out, [seat('fix/3', agent('a', 'completed'))], forges(f), T0 + 19000);
+    expect(after.map((e) => [e.id, stateOf(e)])[2]).toEqual(['q3', 'queued']);
+  });
+
+  it('starts a parked waiting entry from an agent named for it, and sends it back once that agent ends', () => {
+    const f = forge({ issues: [issue(5, { labels: ['parked'] })] });
+    const waiting = reconcile([entry('q1', { issue: { repo: 'o/r', number: 5 } })], [], forges(f), T0);
+    expect(waiting.map((e) => [stateOf(e), e.held])).toEqual([['queued', undefined]]);
+    const named = { ...agent('a'), description: 'fix o/r#5' };
+    const started = reconcile(waiting, [seat('main', named)], forges(f), T0 + 1000);
+    expect(started.map((e) => stateOf(e))).toEqual(['active']);
+    expect(reconcile(started, [seat('main', { ...named, status: 'completed' })], forges(f), T0 + 2000).map((e) => stateOf(e))).toEqual(['queued']);
+  });
+
+  it('keeps a queue start made under the label, and drops the mark once the label goes', () => {
+    const parked = forge({ issues: [issue(1, { labels: ['parked'] })] });
+    const started = [on('q1', 1, { held: 'parked' })];
+    expect(reconcile(started, [], forges(parked), T0 + 2000).map((e) => [stateOf(e), e.held])).toEqual([['active', 'parked']]);
+    const cleared = reconcile(started, [], forges(forge({ issues: [issue(1)] })), T0 + 3000);
+    expect(cleared.map((e) => [stateOf(e), e.held])).toEqual([['active', undefined]]);
+    // parked again later, with nothing on it: back to waiting
+    expect(reconcile(cleared, [], forges(parked), T0 + 4000).map((e) => [stateOf(e), e.held])).toEqual([['queued', undefined]]);
+  });
+
+  it('shows the label on a waiting entry in view queue', () => {
+    const f = forge({ issues: [issue(1, { labels: ['parked'] })] });
+    const [row] = rowsOf([entry('q1', { issue: { repo: 'o/r', number: 1 } })], forges(f), [], []);
+    expect(entryLine(row!, T0, N)).toContain('queued · parked');
+  });
+});

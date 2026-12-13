@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.9
+
+- An entry under way whose issue is labelled `parked` or `blocked` goes back to waiting once no live loop works on it, meaning no agent holds it and no loop sits on its branch or is named for it. The label shows in its NEXT row and in `view queue`. mirl#826 and mirl#1105 were labelled while under way and stayed in NOW with nothing on them. A `queue start` made under the label is deliberate and sticks, and the label coming off clears that (#61).
+
 ## 0.6.8
 
 - An entry its issue's closing finished comes back when the issue reopens. It returns to waiting, or stays under way while a live agent it was given holds nothing newer, and a loop on its branch or named for it starts it again. mach#5351, closed by a wrong `Closes` and reopened, stayed done until a manual `undo`. An entry a queue call marked done stays done, and so does one whose issue another open entry, or a later finished one, already holds (#60).

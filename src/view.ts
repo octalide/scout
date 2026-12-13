@@ -2,7 +2,7 @@ import { isDone } from './checks.ts';
 import { ago, cells, clipCells, cutCells, INFERRED, oneLine, padCells, tokens } from './format.ts';
 import { describeScope } from './scope.ts';
 import type { ScoutEvent, Spend, Subscription, Verdict } from './types.ts';
-import type { EntryRow } from './queue.ts';
+import { type EntryRow, heldLabel } from './queue.ts';
 import { type Names, refName } from './repo.ts';
 
 // one run of text in a row, as the pane draws it; a row holding a `url` copies it when pressed, one holding `to`
@@ -144,8 +144,14 @@ function activeRows(row: EntryRow, names: Names, l: Layout): Row[] {
   return failed.length ? [linked(head, urlOf(row)), [{ text: ' '.repeat(MARK + 2) }, { text: `✗ ${failed.join(', ')}`, color: 'red' }]] : [linked(head, urlOf(row))];
 }
 
+// a waiting entry's pr cell: the parked or blocked label its issue carries, or a step's condition
+function queuedNote(row: EntryRow): Segment {
+  const label = heldLabel(row.issue);
+  return label !== undefined ? { text: label, color: 'yellow' } : { text: row.entry.issue ? '' : conditionShort(row), dim: true };
+}
+
 function queuedRow(row: EntryRow, k: number, names: Names, l: Layout): Row {
-  return linked(tableRow(l, { text: String(k + 1), dim: true }, { text: nameOf(row, names), bold: row.entry.issue !== undefined }, titleCell(row), { text: row.entry.issue ? '' : conditionShort(row), dim: true }, { text: '' }, heldMark(row)), urlOf(row));
+  return linked(tableRow(l, { text: String(k + 1), dim: true }, { text: nameOf(row, names), bold: row.entry.issue !== undefined }, titleCell(row), queuedNote(row), { text: '' }, heldMark(row)), urlOf(row));
 }
 
 // a finished entry, with how long ago it finished at the end of its title

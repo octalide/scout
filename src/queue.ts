@@ -337,6 +337,7 @@ export function reconcile(queue: readonly Entry[], seats: readonly Seat[], forge
     return end ? { ...titled, ...end, startedAt: titled.startedAt ?? end.doneAt } : titled;
   });
   out = out.filter((e) => !trackedStep(e) || !out.some((o) => o !== e && !trackedStep(o) && sameWork(titleOf(o, forges), e.text ?? '')));
+  out = heldBack(out, seats, forges);
   for (const s of seats) {
     if (!isLive(s.loop)) continue;
     const w = workOf(s, out, forges);
@@ -354,6 +355,33 @@ export function reconcile(queue: readonly Entry[], seats: readonly Seat[], forge
     }
   }
   return trim(out);
+}
+
+// the queue with each open issue entry answering to a parked or blocked label: an entry under way that no live loop
+// works on goes back to waiting while its issue carries the label, unless a queue call started it under that label
+// (its held mark). one a live loop still works on stays under way until that loop is done. an entry whose issue lost
+// the label loses the mark, and an issue the forge has not read changes nothing
+function heldBack(queue: readonly Entry[], seats: readonly Seat[], forges: ReadonlyMap<RepoName, Forge>): Entry[] {
+  const live = seats.filter((s) => isLive(s.loop));
+  return queue.map((e) => {
+    const read = e.issue && stateOf(e) !== 'done' ? issueIn(forges, e.issue) : undefined;
+    if (!read) return e;
+    const label = heldLabel(read);
+    if (label === undefined) {
+      if (e.held === undefined) return e;
+      const { held: _, ...rest } = e;
+      return rest;
+    }
+    if (e.held === label || stateOf(e) !== 'active') return e;
+    const i = e.issue!;
+    const worked = live.some((s) => {
+      const w = workOf(s, queue, forges);
+      return w.held.some((h) => h.id === e.id) || w.issues.some((x) => x.repo === i.repo && x.number === i.number);
+    });
+    if (worked) return e;
+    const { startedAt: _s, agents: _a, inferred: _i, held: _h, ...rest } = e;
+    return rest;
+  });
 }
 
 // where github moved an issue, following a transfer of a transfer

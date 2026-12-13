@@ -181,6 +181,9 @@ export type ScoutEntry = {
   loop?: string;
   // the agent ids queue start gave it to; an agent holds one entry at most, the one it was last given
   agents?: string[];
+  // the label (parked, blocked) its issue carried when a queue call started it, so that start sticks. without it, an
+  // under-way entry whose issue carries either label goes back to waiting once no live loop works on it
+  held?: string;
   addedAt: number;
   startedAt?: number;
   doneAt?: number;
