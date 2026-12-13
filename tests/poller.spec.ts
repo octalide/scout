@@ -3,6 +3,8 @@ import { GitHub, type Http } from '../src/github.ts';
 import { RepoPoller } from '../src/poller.ts';
 import { fakeGitHub } from './fakegithub.ts';
 import { T0 } from './fixtures.ts';
+import { matches } from '../src/watch.ts';
+import type { Subscription } from '../src/types.ts';
 
 const token = async () => 't';
 
@@ -63,5 +65,27 @@ describe('GitHub.redirected', () => {
       ['https://api.github.com/repositories/9/actions/jobs/1/logs', true],
       ['https://blob.example/log', false],
     ]);
+  });
+});
+
+describe('issue 63', () => {
+  it('delivers a release ci drafts then publishes as github-actions[bot] to release and tag watches', async () => {
+    const { world, http } = fakeGitHub();
+    const p = new RepoPoller('o/r', new GitHub(http, token), 3600_000);
+    const bot = { login: 'github-actions[bot]', type: 'Bot' };
+    const rel = (draft: boolean, at: string | null) => ({ id: 7, tag_name: 'v8.6.0', name: 'v8.6.0', html_url: 'u/r/7', draft, prerelease: false, author: bot, published_at: at });
+    const a = await p.poll(undefined, T0);
+    world.releases = [rel(true, null)];
+    const b = await p.poll(a.forge, T0 + 20_000);
+    expect(b.events).toEqual([]);
+    world.releases = [rel(false, new Date(T0 + 30_000).toISOString())];
+    const c = await p.poll(b.forge, T0 + 40_000);
+    expect(c.events.map((e) => e.tags)).toEqual([['published']]);
+    const [e] = c.events;
+    const sub = (scope: Subscription['scope'], tags?: string[]): Subscription => ({ id: 's', repo: 'o/r', scope, ci: 'none', bots: false, createdAt: T0, ...(tags ? { tags } : {}) });
+    expect(matches(e!, sub({ kind: 'release' }, ['published']))).toBe(true);
+    expect(matches(e!, sub({ kind: 'tag', glob: 'v8.6.0' }))).toBe(true);
+    expect(matches(e!, sub({ kind: 'repo' }))).toBe(true);
+    expect(matches({ ...e!, kind: 'issue', issue: 1, tags: ['comment'] }, sub({ kind: 'repo' }))).toBe(false);
   });
 });
