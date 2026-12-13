@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.8
+
+- An entry its issue's closing finished comes back when the issue reopens. It returns to waiting, or stays under way while a live agent it was given holds nothing newer, and a loop on its branch or named for it starts it again. mach#5351, closed by a wrong `Closes` and reopened, stayed done until a manual `undo`. An entry a queue call marked done stays done, and so does one whose issue another open entry, or a later finished one, already holds (#60).
+
 ## 0.6.7
 
 - The tracker no longer finishes an entry a loop or a queue call made. It read a lane's report that a release PR was ready as the release step done, before anything merged or was tagged. The model's `done` reply is gone: an issue finishes when it closes, and a step when its condition holds (`release v0.2.*`, `merged #14`) or a queue call marks it done. A step naming a release with no condition waits for its `done`. The tracker still starts entries, and a step it added itself still ends when its loop moves on or ends (#58).
