@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.14
+
+- Every merge and close between two polls is told, however many there were. The snapshot reads only the 20 most recently updated closed PRs and closed issues. When more than 20 closed or changed between polls, the older ones fell out and their `merged` or `closed` events were never told, nor the end of a watch waiting on them. A poll that reads the snapshot now pages the closed lists back past the previous snapshot, 100 at a time and up to 10 pages. When nothing moved, the poll still costs no quota (#72).
+
 ## 0.6.13
 
 - An event delivered into a main-loop turn the person interrupts is told again on the next turn. A turn interrupted and then edited is rewound out of the conversation, and the events that rode its tool calls or its prompt went with it: a watch missed a merge it had delivered 23 seconds after it happened. The main loop's events are now held until the turn that carried them ends with an answer, and an aborted turn's events ride the person's next turn, or go as a prompt a minute later if no turn has come. An event two subscriptions of one loop take is told once, where a repository watch and a PR watch each told the same merge (#70).

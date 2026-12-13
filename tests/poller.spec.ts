@@ -89,3 +89,27 @@ describe('issue 63', () => {
     expect(matches({ ...e!, kind: 'issue', issue: 1, tags: ['comment'] }, sub({ kind: 'repo' }))).toBe(false);
   });
 });
+
+describe('issue 72', () => {
+  it('tells every merge of more than a page between two polls, paging only when a probe moved', async () => {
+    const { world, http } = fakeGitHub();
+    const open = Array.from({ length: 30 }, (_, k) => ({ number: 101 + k, title: `pr ${101 + k}` }));
+    world.pulls = [...open];
+    world.closedPulls = Array.from({ length: 40 }, (_, k) => ({ number: 1 + k, title: `old ${1 + k}`, merged: true, updatedAt: T0 - 86_400_000 - k * 60_000 }));
+    const p = new RepoPoller('o/r', new GitHub(http, token), 3600_000);
+    const a = await p.poll(undefined, T0);
+    expect(world.pages).toBe(0);
+    // the merge queue lands all thirty between two polls, after the old closes
+    world.pulls = [];
+    world.closedPulls = [...world.closedPulls, ...open.map((o, k) => ({ ...o, merged: true, updatedAt: T0 + 10_000 + k * 1000 }))];
+    const b = await p.poll(a.forge, T0 + 60_000);
+    const merged = b.events.filter((e) => e.tags.includes('merged')).map((e) => e.pr).sort((x, y) => x! - y!);
+    expect(merged).toEqual(open.map((o) => o.number));
+    // the page reaching back past the last snapshot is the last one read
+    expect(world.pages).toBe(1);
+    const before = { snapshots: world.snapshots, pages: world.pages };
+    const c = await p.poll(b.forge, T0 + 120_000);
+    expect(c.events).toEqual([]);
+    expect({ snapshots: world.snapshots, pages: world.pages }).toEqual(before);
+  });
+});

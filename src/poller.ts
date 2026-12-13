@@ -1,6 +1,6 @@
 import { isDone, verdictOf } from './checks.ts';
 import { diffForge, emptyMemory } from './events.ts';
-import { fromIssues, goneIssues, fromJobs, fromPulls, fromReleases, fromRuns, fromSnapshot, type IssuesRead, issuesQuery, type PullsRead, pullsQuery, type RestJobs, type RestReleases, type RestRuns, SNAPSHOT_QUERY, type Snapshot } from './forge.ts';
+import { type Closed, type ClosedPage, closedIssuesPage, closedPageQuery, closedPullsPage, fromIssues, goneIssues, fromJobs, fromPulls, fromReleases, fromRuns, fromSnapshot, type IssuesRead, issuesQuery, type PullsRead, pullsQuery, type RestJobs, type RestReleases, type RestRuns, type PageOf, SNAPSHOT_QUERY, type Snapshot, type Tail } from './forge.ts';
 import type { GitHub } from './github.ts';
 import type { Forge, Issue, Pull, RepoName, Run, ScoutEvent } from './types.ts';
 import { pullFor } from './work.ts';
@@ -17,6 +17,10 @@ const RELEASES_PAGE = 10;
 const ISSUE_BATCH = 50;
 // how long a finished run counts as recent enough to read its jobs the first time it is seen
 const RECENT_RUN_MS = 3600_000;
+// how far before the last snapshot a closed list is paged back to, for the clocks of this host and github to differ
+const SKEW_MS = 120_000;
+// pages of a closed list read past the snapshot's in one poll, at most
+const CLOSED_PAGES = 10;
 
 // one repository's forge state. each poll asks three conditional probes, which cost nothing when unchanged, and reads
 // the graphql snapshot only when one moved, a status check is pending, or the snapshot has aged out. pinned are the
@@ -47,7 +51,14 @@ export class RepoPoller {
     let fresh = false;
     // a fresh conditional cache (a reload) reads every probe as changed, so the snapshot is read once more then
     if (!base || force || items.changed || runsRead.changed || statusPending || stale) {
-      base = fromSnapshot(await this.gh.graphql<Snapshot>(SNAPSHOT_QUERY, { owner, name }));
+      const read = fromSnapshot(await this.gh.graphql<Snapshot>(SNAPSHOT_QUERY, { owner, name }));
+      // the closed lists hold only the latest few, so what closed or moved since the last snapshot is paged in
+      const since = prev?.snapshotAt ? prev.snapshotAt - SKEW_MS : undefined;
+      base = {
+        defaultBranch: read.defaultBranch,
+        issues: since === undefined ? read.issues : await this.closedSince('issues', closedIssuesPage, read.issues, read.tails.issues, since),
+        pulls: since === undefined ? read.pulls : await this.closedSince('pulls', closedPullsPage, read.pulls, read.tails.pulls, since),
+      };
       snapshotAt = now;
       fresh = true;
     }
@@ -61,6 +72,26 @@ export class RepoPoller {
     const { events, memory } = diffForge(prev, draft, draft.memory, { now, stallMs: this.stallMs });
     const forge = { ...draft, memory };
     return { forge, events, changed: !prev || stripTime(prev) !== stripTime(forge) };
+  }
+
+  // a closed list paged on, by updated, until its oldest item is older than since. an item already held is not added
+  // twice, and a page that fails ends the paging with what was read
+  private async closedSince<T extends { number: number }>(kind: Closed, pageOf: (read: ClosedPage) => PageOf<T>, items: readonly T[], tail: Tail, since: number): Promise<T[]> {
+    const [owner, name] = this.repo.split('/') as [string, string];
+    const out = [...items];
+    const held = new Set(items.map((i) => i.number));
+    for (let pages = 0; tail.cursor && tail.oldest && Date.parse(tail.oldest) > since && pages < CLOSED_PAGES; pages++) {
+      const read = await this.gh.graphql<ClosedPage>(closedPageQuery(kind), { owner, name, after: tail.cursor }).catch(() => undefined);
+      if (!read) break;
+      const page = pageOf(read);
+      for (const i of page.items) {
+        if (held.has(i.number)) continue;
+        held.add(i.number);
+        out.push(i);
+      }
+      tail = page.tail;
+    }
+    return out;
   }
 
   // jobs with their steps for each run in flight, and once more for a run that just finished; the rest keep theirs
