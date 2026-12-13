@@ -2,7 +2,7 @@
 
 ## 0.6.13
 
-- An event delivered into a main-loop turn the person interrupts is told again on the next turn. A turn interrupted and then edited is rewound out of the conversation, and the events that rode its tool calls or its prompt went with it: a watch missed a merge it had delivered 23 seconds after it happened. The main loop's events are now held until the turn that carried them ends with an answer, and an aborted turn's events wait for the next turn without starting one over the interrupt. An event two subscriptions of one loop take is told once, where a repository watch and a PR watch each told the same merge (#70).
+- An event delivered into a main-loop turn the person interrupts is told again on the next turn. A turn interrupted and then edited is rewound out of the conversation, and the events that rode its tool calls or its prompt went with it: a watch missed a merge it had delivered 23 seconds after it happened. The main loop's events are now held until the turn that carried them ends with an answer, and an aborted turn's events ride the person's next turn, or go as a prompt a minute later if no turn has come. An event two subscriptions of one loop take is told once, where a repository watch and a PR watch each told the same merge (#70).
 
 ## 0.6.12
 

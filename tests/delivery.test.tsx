@@ -142,7 +142,7 @@ test('a verdict that rode a main-loop turn the person interrupted rides the next
   const first = await $.tool.call({ tool: 'mcp__scout__view', what: 'rates' });
   expect(JSON.stringify(first)).toMatch(/ci settled success: pr #101/);
   await $.turn.complete({ answer: '', durationMs: 1, isAborted: true, turnId: 't1', reason: 'aborted' });
-  await clock.advance(30_000);
+  await clock.advance(20_000);
   expect(out.submitted).toEqual([]);
   await $.turn.start({ text: '', turnId: 't2' });
   const again = await $.tool.call({ tool: 'mcp__scout__view', what: 'rates' });
@@ -150,6 +150,27 @@ test('a verdict that rode a main-loop turn the person interrupted rides the next
   await $.turn.complete({ answer: 'done', durationMs: 1, isAborted: false, turnId: 't2', reason: 'answer' });
   await clock.advance(30_000);
   expect(out.submitted).toEqual([]);
+});
+
+test('what rode an interrupted turn goes as a prompt once the grace passes with no turn', async ($, on) => {
+  const clock = mock.clock(on, { now: T0 });
+  const { world, out } = engine(on, []);
+  on('turn.start', (_, e) => ({ turnId: e.turnId }));
+  on('turn.complete', () => ({ text: '' }));
+  world.pulls = [{ number: 101, title: 'fix', checks: [{ name: 'test', status: 'IN_PROGRESS', conclusion: null }] }];
+  await $.session.start({ cwd: '/w', surface: 'terminal', isInteractive: true });
+  await clock.settle();
+  await $.tool.call(watch());
+  await $.turn.start({ text: '', turnId: 't1' });
+  settle(world, 'SUCCESS');
+  await clock.advance(30_000);
+  await $.tool.call({ tool: 'mcp__scout__view', what: 'rates' });
+  await $.turn.complete({ answer: '', durationMs: 1, isAborted: true, turnId: 't1', reason: 'aborted' });
+  await clock.advance(20_000);
+  expect(out.submitted).toEqual([]);
+  await clock.advance(60_000);
+  expect(out.submitted.length).toBe(1);
+  expect(out.submitted[0]).toMatch(/ci settled success: pr #101/);
 });
 
 test('an event two watches of one loop take is told once', async ($, on) => {

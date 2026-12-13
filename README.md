@@ -42,7 +42,7 @@ The pane shows the last few finished entries, everything under way and what wait
 
 ## Events
 
-`watch` subscribes the calling loop (the main loop or an agent) to a repository, an issue, a PR, a branch, a run, a tag glob or the releases. An event rides that loop's next tool call. Once the loop has ended its turn, the event arrives as a message that resumes the agent, or as a prompt that starts a turn of the main loop. An event reaches each loop once, however many of its subscriptions take it. The main loop's events are held until the turn that carried them ends with an answer. An interrupted turn can be rewound out of the conversation with what it carried, so its events ride the next turn again, and no turn starts over the interrupt. To wait on CI:
+`watch` subscribes the calling loop (the main loop or an agent) to a repository, an issue, a PR, a branch, a run, a tag glob or the releases. An event rides that loop's next tool call. Once the loop has ended its turn, the event arrives as a message that resumes the agent, or as a prompt that starts a turn of the main loop. An event reaches each loop once, however many of its subscriptions take it. The main loop's events are held until the turn that carried them ends with an answer. An interrupted turn can be rewound out of the conversation with what it carried, so its events ride the person's next turn again, or go as a prompt a minute later if no turn has come. To wait on CI:
 
 ```
 watch subscribe, scope "pr 14", until "settled", sha <the head you pushed>

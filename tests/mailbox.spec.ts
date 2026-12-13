@@ -110,7 +110,7 @@ describe('issue 70', () => {
     expect(h.out.saved.at(-1)).toEqual([]);
   });
 
-  it('sends what rode an aborted turn again on the next turn, without starting one over the interrupt', async () => {
+  it('sends what rode an aborted turn again on the next turn, not over the interrupt', async () => {
     const h = harness({});
     h.box.turnStarted();
     await h.box.receive(h.ev('e1'), undefined);
@@ -119,10 +119,22 @@ describe('issue 70', () => {
     await h.box.turnEnded(true);
     expect(h.out.submitted).toEqual([]);
     expect(h.out.saved.at(-1)?.map((l) => l.event.id)).toEqual(['e1', 'e2']);
+    expect(h.out.timers[0]?.ms).toBe(GRACE_MS);
     h.box.turnStarted();
     expect(await h.box.attach(undefined)).toBe('[scout r]\ntext e1\ntext e2');
+    expect(h.out.timers).toEqual([]);
     await h.box.turnEnded();
     expect(h.out.saved.at(-1)).toEqual([]);
+  });
+
+  it('prompts with what an aborted turn left once the grace passes and no turn has come', async () => {
+    const h = harness({});
+    h.box.turnStarted();
+    await h.box.receive(h.ev('e1'), undefined);
+    await h.box.attach(undefined);
+    await h.box.turnEnded(true);
+    await h.out.timers[0]!.fn();
+    expect(h.out.submitted).toEqual(['[scout r]\ntext e1']);
   });
 
   it('holds a prompt of letters until its turn ends, and tells them again when that turn is aborted', async () => {

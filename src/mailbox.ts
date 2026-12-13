@@ -76,13 +76,21 @@ export class Mailbox {
 
   // the text that rides a tool call's result: what waits for the calling loop
   async attach(agent: string | undefined): Promise<string | undefined> {
+    if (!this.waiting.some((l) => (l.agent ?? '') === (agent ?? ''))) return undefined;
+    const names = await this.host.names();
     const mine = this.take(agent ?? '');
-    if (!mine.length) return undefined;
     // an agent's turns are never rewound, so what reaches its loop is kept there
     if (agent === undefined) this.riding.push(...mine);
+    try {
+      await this.save();
+    } catch (e) {
+      // what was not handed over still waits
+      this.riding = this.riding.filter((l) => !mine.includes(l));
+      this.waiting = [...mine, ...this.waiting];
+      throw e;
+    }
     this.disarm(agent ?? '');
-    await this.save();
-    return deliveryText(mine.map((l) => l.event), await this.host.names());
+    return deliveryText(mine.map((l) => l.event), names);
   }
 
   turnStarted(): void {
@@ -91,7 +99,7 @@ export class Mailbox {
   }
 
   // a main-loop turn ended: what it carried is kept, and what is still waiting starts the next one. an aborted turn's
-  // letters wait again, for the person's next turn rather than one started over their interrupt
+  // letters wait again for the person's next turn, and go as a prompt after the grace if none has come
   async turnEnded(aborted = false): Promise<void> {
     this.busy = false;
     this.moves++;
@@ -100,6 +108,15 @@ export class Mailbox {
     if (aborted) {
       this.waiting = [...carried, ...this.waiting];
       await this.save();
+      if (this.waiting.some((l) => l.agent === undefined) && !this.timers.has('')) {
+        this.timers.set(
+          '',
+          this.host.after(GRACE_MS, async () => {
+            this.timers.delete('');
+            await this.prompt();
+          }),
+        );
+      }
       return;
     }
     if (carried.length) await this.save();
