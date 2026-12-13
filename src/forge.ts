@@ -13,15 +13,20 @@ const CLOSED_PULL = `number title url isDraft createdAt updatedAt closedAt merge
       headRefName headRefOid baseRefName closingIssuesReferences(first:10){nodes{number}}
       comments{totalCount} reviews{totalCount}`;
 
+// what a closed issue is read with
+const CLOSED_ISSUE = `number title url createdAt updatedAt closedAt stateReason author{login __typename}
+      labels(first:20){nodes{name}} comments{totalCount}`;
+
+const PAGE_INFO = 'pageInfo{hasNextPage endCursor}';
+
 export const SNAPSHOT_QUERY = `query($owner:String!,$name:String!){
   repository(owner:$owner,name:$name){
     defaultBranchRef{name}
     issues(states:OPEN,first:100,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{
       ${ISSUE}
     }}
-    closedIssues:issues(states:CLOSED,first:20,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{
-      number title url createdAt updatedAt closedAt stateReason author{login __typename}
-      labels(first:20){nodes{name}} comments{totalCount}
+    closedIssues:issues(states:CLOSED,first:20,orderBy:{field:UPDATED_AT,direction:DESC}){${PAGE_INFO} nodes{
+      ${CLOSED_ISSUE}
     }}
     pullRequests(states:OPEN,first:50,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{
       number title url isDraft createdAt updatedAt author{login __typename}
@@ -35,7 +40,7 @@ export const SNAPSHOT_QUERY = `query($owner:String!,$name:String!){
         ... on StatusContext{context state targetUrl createdAt}
       }}}}}}
     }}
-    closedPulls:pullRequests(states:[MERGED,CLOSED],first:20,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{
+    closedPulls:pullRequests(states:[MERGED,CLOSED],first:20,orderBy:{field:UPDATED_AT,direction:DESC}){${PAGE_INFO} nodes{
       ${CLOSED_PULL}
     }}
   }
@@ -44,7 +49,7 @@ export const SNAPSHOT_QUERY = `query($owner:String!,$name:String!){
 type GqlAuthor = { login: string; __typename: string } | null;
 type GqlNote = { author: GqlAuthor; createdAt?: string; submittedAt?: string; url: string; bodyText: string; state?: string };
 // a count-only connection (totalCount alone) comes back with no nodes
-type GqlConnection<T> = { totalCount?: number; nodes: T[] };
+type GqlConnection<T> = { totalCount?: number; nodes: T[]; pageInfo?: { hasNextPage: boolean; endCursor: string | null } };
 type GqlCount<T> = { totalCount?: number; nodes?: T[] };
 type GqlCheck =
   | {
@@ -208,14 +213,47 @@ function pull(p: GqlPull): Pull {
   };
 }
 
-export function fromSnapshot(s: Snapshot): { defaultBranch: string; issues: Issue[]; pulls: Pull[] } {
+// where a closed list read by updated, newest first, goes on: the cursor past its last page, and when that page's
+// oldest item was updated. no cursor is a list read to its end
+export type Tail = { cursor?: string; oldest?: string };
+
+export type Closed = 'issues' | 'pulls';
+
+function tailOf(c: GqlConnection<{ updatedAt: string }>): Tail {
+  const oldest = c.nodes.at(-1)?.updatedAt;
+  const cursor = c.pageInfo?.hasNextPage ? c.pageInfo.endCursor : null;
+  return { ...(cursor ? { cursor } : {}), ...(oldest ? { oldest } : {}) };
+}
+
+export function fromSnapshot(s: Snapshot): { defaultBranch: string; issues: Issue[]; pulls: Pull[]; tails: Record<Closed, Tail> } {
   const r = s.repository;
   if (!r) throw new Error('repository not found or not visible to the token');
   return {
     defaultBranch: r.defaultBranchRef?.name ?? 'main',
     issues: [...r.issues.nodes.map((i) => issue(i, 'open')), ...r.closedIssues.nodes.map((i) => issue(i, 'closed'))],
     pulls: [...r.pullRequests.nodes.map(pull), ...r.closedPulls.nodes.map(pull)],
+    tails: { issues: tailOf(r.closedIssues), pulls: tailOf(r.closedPulls) },
   };
+}
+
+// the next page of a closed list, by updated, newest first, past the cursor
+export function closedPageQuery(kind: Closed): string {
+  const list = kind === 'pulls' ? `pullRequests(states:[MERGED,CLOSED]` : `issues(states:CLOSED`;
+  return `query($owner:String!,$name:String!,$after:String!){repository(owner:$owner,name:$name){
+    page:${list},first:100,after:$after,orderBy:{field:UPDATED_AT,direction:DESC}){${PAGE_INFO} nodes{${kind === 'pulls' ? CLOSED_PULL : CLOSED_ISSUE}}}
+  }}`;
+}
+
+export type ClosedPage = { repository: { page: GqlConnection<GqlPull | GqlIssue> } | null };
+
+export type PageOf<T> = { items: T[]; tail: Tail };
+
+export const closedPullsPage = (read: ClosedPage): PageOf<Pull> => pageOf(read, (n) => pull(n as GqlPull));
+export const closedIssuesPage = (read: ClosedPage): PageOf<Issue> => pageOf(read, (n) => issue(n as GqlIssue, 'closed'));
+
+function pageOf<T>(read: ClosedPage, map: (n: GqlPull | GqlIssue) => T): PageOf<T> {
+  const page = read.repository?.page;
+  return page ? { items: page.nodes.map(map), tail: tailOf(page) } : { items: [], tail: {} };
 }
 
 type RestRun = {
