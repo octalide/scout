@@ -96,6 +96,65 @@ describe('mailbox', () => {
   });
 });
 
+describe('issue 70', () => {
+  it('holds what rode a main-loop turn until it ends answered, and keeps one letter while it rides', async () => {
+    const h = harness({});
+    h.box.turnStarted();
+    await h.box.receive(h.ev('e1'), undefined);
+    expect(await h.box.attach(undefined)).toBe('[scout r]\ntext e1');
+    expect(h.out.saved.at(-1)?.map((l) => l.event.id)).toEqual(['e1']);
+    await h.box.receive(h.ev('e1'), undefined);
+    expect(await h.box.attach(undefined)).toBeUndefined();
+    await h.box.turnEnded();
+    expect(h.out.submitted).toEqual([]);
+    expect(h.out.saved.at(-1)).toEqual([]);
+  });
+
+  it('sends what rode an aborted turn again on the next turn, not over the interrupt', async () => {
+    const h = harness({});
+    h.box.turnStarted();
+    await h.box.receive(h.ev('e1'), undefined);
+    expect(await h.box.attach(undefined)).toBe('[scout r]\ntext e1');
+    await h.box.receive(h.ev('e2'), undefined);
+    await h.box.turnEnded(true);
+    expect(h.out.submitted).toEqual([]);
+    expect(h.out.saved.at(-1)?.map((l) => l.event.id)).toEqual(['e1', 'e2']);
+    expect(h.out.timers[0]?.ms).toBe(GRACE_MS);
+    h.box.turnStarted();
+    expect(await h.box.attach(undefined)).toBe('[scout r]\ntext e1\ntext e2');
+    expect(h.out.timers).toEqual([]);
+    await h.box.turnEnded();
+    expect(h.out.saved.at(-1)).toEqual([]);
+  });
+
+  it('prompts with what an aborted turn left once the grace passes and no turn has come', async () => {
+    const h = harness({});
+    h.box.turnStarted();
+    await h.box.receive(h.ev('e1'), undefined);
+    await h.box.attach(undefined);
+    await h.box.turnEnded(true);
+    await h.out.timers[0]!.fn();
+    expect(h.out.submitted).toEqual(['[scout r]\ntext e1']);
+  });
+
+  it('holds a prompt of letters until its turn ends, and tells them again when that turn is aborted', async () => {
+    const h = harness({});
+    await h.box.receive(h.ev('e1'), undefined);
+    expect(h.out.submitted).toEqual(['[scout r]\ntext e1']);
+    h.box.turnStarted();
+    await h.box.turnEnded(true);
+    expect(h.out.submitted.length).toBe(1);
+    await h.box.receive(h.ev('e2'), undefined);
+    expect(h.out.submitted).toEqual(['[scout r]\ntext e1', '[scout r]\ntext e1\ntext e2']);
+  });
+
+  it('holds nothing of a prompt a hook dropped', async () => {
+    const h = harness({}, undefined, true);
+    await h.box.receive(h.ev('e1'), undefined);
+    expect(h.out.saved.at(-1)).toEqual([]);
+  });
+});
+
 describe('issue 48', () => {
   it('heads each repository by name, with its owner where another shares it', () => {
     const ev = (repo: `${string}/${string}`): ScoutEvent => ({ id: repo, kind: 'issue', repo, at: 0, tags: [], text: 'issue #1 opened' });

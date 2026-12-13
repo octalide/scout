@@ -38,11 +38,14 @@ export function deliveryText(events: readonly ScoutEvent[], names: Names): strin
 }
 
 // where a letter lands. one for the main loop rides its next tool call while a turn runs; between turns, every letter
-// waiting goes as one prompt, which starts a turn. one for an agent rides that agent's next tool call; after the grace,
-// or at once when the agent has ended, it goes as a message, which resumes an ended agent. a message the engine refuses
-// goes to the main loop as a relay and the agent's subscriptions go
+// waiting goes as one prompt, which starts a turn. either way it is held until that turn ends with an answer, since an
+// interrupted turn can be rewound out of the conversation with what it carried; then it waits again. one for an agent
+// rides that agent's next tool call; after the grace, or at once when the agent has ended, it goes as a message, which
+// resumes an ended agent. a message the engine refuses goes to the main loop as a relay and the agent's subscriptions go
 export class Mailbox {
   private waiting: Letter[] = [];
+  // main-loop letters handed to the turn under way or on its way, not yet kept by an answered turn end
+  private riding: Letter[] = [];
   private readonly timers = new Map<string, Timer>();
   // a main-loop turn runs, or a prompt this mailbox submitted is on its way to one: either ends at turn.complete
   private busy = false;
@@ -54,16 +57,17 @@ export class Mailbox {
     this.host = host;
   }
 
-  // what a reload kept: main-loop letters wait for the next turn's end or tool call, an agent's are armed again
+  // what a reload kept: main-loop letters wait for the next turn's end or tool call, an agent's are armed again. one a
+  // turn carried that had not ended is told again, since nothing says it was kept
   async restore(letters: readonly Letter[]): Promise<void> {
     for (const l of letters) await this.receive(l.event, l.agent, l.at);
   }
 
   async receive(event: ScoutEvent, agent: string | undefined, when?: number): Promise<void> {
     const at = when ?? (await this.host.now());
-    if (this.waiting.some((l) => l.event.id === event.id && l.agent === agent)) return;
+    if ([...this.waiting, ...this.riding].some((l) => l.event.id === event.id && l.agent === agent)) return;
     this.waiting.push({ event, ...(agent !== undefined ? { agent } : {}), at });
-    await this.host.save(this.waiting);
+    await this.save();
     if (agent === undefined) return this.prompt();
     const status = await this.host.status(agent);
     if (status === undefined || FINISHED.has(status)) return this.flush(agent);
@@ -72,11 +76,21 @@ export class Mailbox {
 
   // the text that rides a tool call's result: what waits for the calling loop
   async attach(agent: string | undefined): Promise<string | undefined> {
+    if (!this.waiting.some((l) => (l.agent ?? '') === (agent ?? ''))) return undefined;
+    const names = await this.host.names();
     const mine = this.take(agent ?? '');
-    if (!mine.length) return undefined;
+    // an agent's turns are never rewound, so what reaches its loop is kept there
+    if (agent === undefined) this.riding.push(...mine);
+    try {
+      await this.save();
+    } catch (e) {
+      // what was not handed over still waits
+      this.riding = this.riding.filter((l) => !mine.includes(l));
+      this.waiting = [...mine, ...this.waiting];
+      throw e;
+    }
     this.disarm(agent ?? '');
-    await this.host.save(this.waiting);
-    return deliveryText(mine.map((l) => l.event), await this.host.names());
+    return deliveryText(mine.map((l) => l.event), names);
   }
 
   turnStarted(): void {
@@ -84,10 +98,28 @@ export class Mailbox {
     this.moves++;
   }
 
-  // a main-loop turn ended: what is still waiting starts the next one
-  async turnEnded(): Promise<void> {
+  // a main-loop turn ended: what it carried is kept, and what is still waiting starts the next one. an aborted turn's
+  // letters wait again for the person's next turn, and go as a prompt after the grace if none has come
+  async turnEnded(aborted = false): Promise<void> {
     this.busy = false;
     this.moves++;
+    const carried = this.riding;
+    this.riding = [];
+    if (aborted) {
+      this.waiting = [...carried, ...this.waiting];
+      await this.save();
+      if (this.waiting.some((l) => l.agent === undefined) && !this.timers.has('')) {
+        this.timers.set(
+          '',
+          this.host.after(GRACE_MS, async () => {
+            this.timers.delete('');
+            await this.prompt();
+          }),
+        );
+      }
+      return;
+    }
+    if (carried.length) await this.save();
     await this.prompt();
   }
 
@@ -101,11 +133,15 @@ export class Mailbox {
     if (!this.waiting.some((l) => l.agent === agent)) return;
     this.take(agent);
     this.disarm(agent);
-    await this.host.save(this.waiting);
+    await this.save();
   }
 
   pending(): number {
     return this.waiting.length;
+  }
+
+  private save(): Promise<void> {
+    return this.host.save([...this.riding, ...this.waiting]);
   }
 
   stop(): void {
@@ -140,20 +176,27 @@ export class Mailbox {
     while (!this.busy && this.waiting.some((l) => l.agent === undefined)) {
       this.busy = true;
       const moves = this.moves;
+      const held = this.riding.length;
       const text = await this.attach(undefined);
-      if (text !== undefined) await this.submit(text, false);
-      else if (moves === this.moves) this.busy = false;
+      // a prompt a hook dropped was refused, not lost, so its letters are not held for a turn that never comes
+      if (text !== undefined) {
+        if (!(await this.submit(text, false))) {
+          this.riding.splice(held);
+          await this.save();
+        }
+      } else if (moves === this.moves) this.busy = false;
     }
   }
 
   // a prompt holds the loop busy until its turn ends; one a hook dropped starts no turn, so the loop goes back to how
   // it was, unless a turn started or ended meanwhile and the turn events hold the flag
-  private async submit(text: string, was: boolean): Promise<void> {
+  private async submit(text: string, was: boolean): Promise<boolean> {
     this.busy = true;
     const moves = this.moves;
-    if (await this.host.submit(text)) return;
+    if (await this.host.submit(text)) return true;
     this.host.log('scout: a prompt of events was dropped by a hook');
     if (moves === this.moves) this.busy = was;
+    return false;
   }
 
   private async flush(agent: string): Promise<void> {
