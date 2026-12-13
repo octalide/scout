@@ -3,7 +3,7 @@ import { fromJobs, type RestJobs } from './forge.ts';
 import { checkSummary, entryLine, eventLine, issueLine, jobLine, pullLine, queueText, runLine, spendLines, subscriptionLine } from './format.ts';
 import type { GitHub } from './github.ts';
 import { trimLog } from './log.ts';
-import { assign, type EntryRow, entryName, findEntry, revertKey, nextId, parseCondition, parseIssue, type Place, place, resolveRepo, sessionRepos, stateOf } from './queue.ts';
+import { assign, type EntryRow, entryName, findEntry, heldLabel, revertKey, nextId, parseCondition, parseIssue, type Place, place, resolveRepo, sessionRepos, stateOf } from './queue.ts';
 import { itemKey, type Names, namesOf, refName } from './repo.ts';
 import { parseScope } from './scope.ts';
 import type { CiFilter, Entry, Forge, RepoName, ScoutEvent, Spends, Subscription, Until } from './types.ts';
@@ -176,6 +176,18 @@ const queue: Tool = {
       return said;
     }
     const taker = action === 'start' ? await takerOf(env, input.agent, caller) : undefined;
+    // a start under a parked or blocked label is deliberate: the entry is marked as answering to it, so it sticks
+    const held = new Map<string, string>();
+    if (action === 'start') {
+      const q = await env.queue();
+      for (const i of items) {
+        const e = findEntry(q, i, home);
+        if (!e?.issue) continue;
+        const read = (await env.forge(e.issue.repo, true).catch(() => undefined))?.issues.find((x) => x.number === e.issue!.number);
+        const label = heldLabel(read);
+        if (label !== undefined) held.set(e.id, label);
+      }
+    }
     let undone: string[] = [];
     await env.setQueue((q) => {
       const named = items.map((i) => {
@@ -184,7 +196,7 @@ const queue: Tool = {
         return e;
       });
       if (action === 'undo' || action === 'remove') undone = named.map(revertKey).filter((k): k is string => k !== undefined);
-      const out = act(action, q, named, { now, taker, names: namesOf(repos), at: () => placeOf(str(input.at), q, home) });
+      const out = act(action, q, named, { now, taker, held, names: namesOf(repos), at: () => placeOf(str(input.at), q, home) });
       said = out.said;
       // a loop's own call on an entry settles it: the tracker's mark goes
       const ids = new Set(named.map((e) => e.id));
@@ -196,7 +208,7 @@ const queue: Tool = {
 };
 
 // one queue action on the entries a call named, and what it says it did
-function act(action: Exclude<(typeof ACTIONS)[number], 'add' | 'clear'>, q: Entry[], named: Entry[], o: { now: number; taker: string | undefined; names: Names; at: () => Place }): { queue: Entry[]; said: string } {
+function act(action: Exclude<(typeof ACTIONS)[number], 'add' | 'clear'>, q: Entry[], named: Entry[], o: { now: number; taker: string | undefined; held: ReadonlyMap<string, string>; names: Names; at: () => Place }): { queue: Entry[]; said: string } {
   const ids = new Set(named.map((e) => e.id));
   const list = named.map((e) => `${e.id} ${entryName(e, o.names)}`).join(', ');
   switch (action) {
@@ -205,7 +217,12 @@ function act(action: Exclude<(typeof ACTIONS)[number], 'add' | 'clear'>, q: Entr
     case 'remove':
       return { queue: q.filter((e) => !ids.has(e.id)), said: `removed ${list}` };
     case 'start': {
-      const started = q.map((e) => (ids.has(e.id) && e.startedAt === undefined ? { ...e, startedAt: o.now } : e));
+      const started = q.map((e) => {
+        if (!ids.has(e.id)) return e;
+        const label = o.held.get(e.id);
+        const marked = label !== undefined ? { ...e, held: label } : e;
+        return e.startedAt === undefined ? { ...marked, startedAt: o.now } : marked;
+      });
       return { queue: o.taker ? assign(started, ids, o.taker) : started, said: `started ${list}${o.taker ? ` for agent ${o.taker}` : ''}` };
     }
     case 'done':
@@ -214,7 +231,7 @@ function act(action: Exclude<(typeof ACTIONS)[number], 'add' | 'clear'>, q: Entr
       return {
         queue: q.map((e) => {
           if (!ids.has(e.id)) return e;
-          const { startedAt: _s, doneAt: _d, doneBy: _b, agents: _a, ...rest } = e;
+          const { startedAt: _s, doneAt: _d, doneBy: _b, agents: _a, held: _h, ...rest } = e;
           return rest;
         }),
         said: `back to waiting: ${list}`,

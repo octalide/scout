@@ -1,7 +1,7 @@
 import { isDone, isPassing, verdictOf } from './checks.ts';
 import { describeScope } from './scope.ts';
 import type { Check, Issue, Job, Pull, Run, ScoutEvent, Spend, Spends, Subscription } from './types.ts';
-import { conditionText, type EntryRow, entryName } from './queue.ts';
+import { conditionText, type EntryRow, entryName, heldLabel } from './queue.ts';
 import { itemKey, type Names } from './repo.ts';
 import type { Loop } from './work.ts';
 
@@ -105,6 +105,7 @@ export function entryLine(row: EntryRow, now: number, names: Names): string {
   const parts = [
     when.trim(),
     e.when && e.doneAt === undefined ? conditionText(e.when, names) : '',
+    e.doneAt === undefined ? (heldLabel(row.issue) ?? '') : '',
     row.loops.length || row.guessed.length ? `on it: ${loopNames(row).join(', ')}` : '',
     row.branch ?? '',
     pull ? `pr #${pull.number} ${pull.state === 'open' ? (pull.draft ? 'draft' : 'ready') : pull.state}` : '',
