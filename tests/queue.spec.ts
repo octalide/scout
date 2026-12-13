@@ -382,3 +382,35 @@ describe('issue 50, loops follow the move', () => {
     expect(rows[0]!.loops.map((l) => l.id ?? 'main')).toEqual(['main', 'a']);
   });
 });
+
+describe('issue 60', () => {
+  const closed = (id: string, n: number, over: Partial<Entry> = {}) => entry(id, { issue: { repo: 'o/r', number: n }, startedAt: T0, doneAt: T0 + 1000, doneBy: 'closed', ...over });
+
+  it('puts an entry its closing finished back when the issue reopens, under way only while a live agent holds it', () => {
+    const f = forge({ issues: [issue(1), issue(2), issue(3), issue(4, { state: 'closed', closedAt: iso(T0 + 1000) }), issue(5)] });
+    const q = [
+      closed('q1', 1),
+      closed('q2', 2, { agents: ['a'] }),
+      closed('q3', 3, { agents: ['gone'] }),
+      closed('q4', 4),
+      closed('q5', 5, { doneBy: 'marked' }),
+      closed('q6', 6),
+    ];
+    const out = reconcile(q, [seat('main', agent('a'))], forges(f), T0 + 9000);
+    expect(out.map((e) => [e.id, stateOf(e), e.doneBy, e.agents])).toEqual([
+      ['q1', 'queued', undefined, undefined],
+      ['q2', 'active', undefined, ['a']],
+      ['q3', 'queued', undefined, undefined],
+      ['q4', 'done', 'closed', undefined],
+      ['q5', 'done', 'marked', undefined],
+      ['q6', 'done', 'closed', undefined],
+    ]);
+  });
+
+  it('starts a reopened entry a loop sits on, and leaves one alone whose issue a newer entry holds', () => {
+    const f = forge({ issues: [issue(7), issue(8)] });
+    const q = [closed('q1', 7), closed('q2', 8), entry('q3', { issue: { repo: 'o/r', number: 8 } })];
+    const out = reconcile(q, [seat('fix/7')], forges(f), T0 + 9000);
+    expect(out.map((e) => [e.id, stateOf(e)])).toEqual([['q1', 'active'], ['q2', 'done'], ['q3', 'queued']]);
+  });
+});

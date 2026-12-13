@@ -308,6 +308,19 @@ function finished(e: Entry, forges: ReadonlyMap<RepoName, Forge>): Pick<Entry, '
   return undefined;
 }
 
+// an entry its issue's closing finished, open again once the forge reads that issue reopened: under way while a live
+// agent it was given still holds it, else waiting, for a loop on its branch or named for it to start again. one marked
+// done by a queue call stays done, and so does one whose issue another open entry, or a later finished one, holds
+function reopened(e: Entry, queue: readonly Entry[], forges: ReadonlyMap<RepoName, Forge>, live: ReadonlySet<string>): Entry {
+  const i = e.issue;
+  if (e.doneBy !== 'closed' || !i || issueIn(forges, i)?.state !== 'open') return e;
+  const later = (o: Entry) => stateOf(o) !== 'done' || (o.doneAt ?? 0) > (e.doneAt ?? 0);
+  if (queue.some((o) => o !== e && o.issue?.repo === i.repo && o.issue.number === i.number && later(o))) return e;
+  const { doneAt: _d, doneBy: _b, startedAt, agents, ...rest } = e;
+  const held = (agents ?? []).filter((a) => live.has(a));
+  return held.length && startedAt !== undefined ? { ...rest, startedAt, agents: held } : rest;
+}
+
 // the queue after a look at where the loops sit and what the forge says. a live loop on an issue's branch, or an agent
 // named for the issue, starts its entry, or adds one started when the queue lacks it (unless the issue already closed); the forge finishes entries
 // whose issue closed or whose condition held. an open issue entry keeps its issue's title as the forge last gave it, so a finished one still reads by it once the
@@ -315,8 +328,8 @@ function finished(e: Entry, forges: ReadonlyMap<RepoName, Forge>): Pick<Entry, '
 // once another entry names the same work: the queue now holds that work as the loops or the queue call put it
 export function reconcile(queue: readonly Entry[], seats: readonly Seat[], forges: ReadonlyMap<RepoName, Forge>, now: number): Entry[] {
   const live = new Set(seats.filter((s) => isLive(s.loop)).map((s) => loopKey(s.loop)));
-  let out = rekeyed(queue, forges).map((e) => {
-    if (stateOf(e) === 'done') return e;
+  let out = rekeyed(queue, forges).map((e, _, all) => {
+    if (stateOf(e) === 'done') return reopened(e, all, forges, live);
     const t = e.issue ? issueIn(forges, e.issue)?.title : undefined;
     const titled = t !== undefined && t !== e.title ? { ...e, title: t } : e;
     const end = finished(titled, forges) ?? (trackedStep(titled) && titled.loop !== undefined && titled.loop !== MAIN && !live.has(titled.loop) ? { doneAt: now, doneBy: 'inferred' as const } : undefined);
@@ -329,7 +342,8 @@ export function reconcile(queue: readonly Entry[], seats: readonly Seat[], forge
     const steps = new Set(w.steps.filter((e) => stateOf(e) === 'queued').map((e) => e.id));
     if (steps.size) out = out.map((e) => (steps.has(e.id) ? { ...e, startedAt: now } : e));
     for (const at of w.issues) {
-      const held = out.find((e) => e.issue?.repo === at.repo && e.issue.number === at.number);
+      const mine = (e: Entry) => e.issue?.repo === at.repo && e.issue.number === at.number;
+      const held = out.find((e) => mine(e) && stateOf(e) !== 'done') ?? out.find(mine);
       if (held) {
         if (stateOf(held) === 'queued') out = out.map((e) => (e === held ? { ...e, startedAt: now } : e));
         continue;
