@@ -1,0 +1,30 @@
+{
+  "scout-monitor": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "node ./hook.ts",
+        "timeout": 5
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node ./hook.ts",
+        "timeout": 5
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "call_mcp_tool|.*scout.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./hook.ts",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}
