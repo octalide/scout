@@ -73,6 +73,17 @@ The pane opens at session start, and `/scout` opens it again. DONE shows the las
 
 A repository is polled when an open entry or its condition names it, it has a subscription, or is the session's own checkout. Each poll makes three conditional requests, which cost no API quota when nothing changed, and reads the full GraphQL snapshot only when one of them moved. The snapshot holds the 20 most recently updated closed issues and closed PRs. When more than that closed or changed since the last snapshot, the poll pages further back, 100 at a time and up to 10 pages, until it passes the last snapshot. A merge queue or a sweep of closes still has every merge and close told. Repositories with open entries or CI in flight are polled every 20 seconds, and the rest every 2 minutes. A failing poll backs off up to 10 minutes and reaches the pane after three in a row. A repository the token cannot read is listed dimmed and asked again hourly.
 
+## Antigravity
+
+The `agy/` directory packages scout's GitHub monitoring system (without the queue, pane or Haiku tracker) as an Antigravity CLI plugin using Node 24 directly with no extra dependencies.
+
+```sh
+ln -s /path/to/scout/agy ~/.gemini/config/plugins/scout
+agy plugin validate --strict ~/.gemini/config/plugins/scout
+```
+
+It exposes the `view`, `watch`, and `log` MCP tools backed by a shared Unix-socket polling daemon (`~/.cache/scout-agy/`), `SessionStart`/`PreToolUse`/`PreInvocation` hooks for repo tracking and event delivery, `agy/wait.ts` for reactive background waits, and `agy/rules/AGENTS.md`.
+
 ## Development
 
 ```sh
@@ -82,4 +93,5 @@ npm test                 # unit tests, *.spec.ts
 claude plugin test .     # engine tests, *.test.tsx
 claude plugin validate .
 claude --plugin-dir .    # a session with this checkout loaded
+agy plugin validate --strict ./agy
 ```
